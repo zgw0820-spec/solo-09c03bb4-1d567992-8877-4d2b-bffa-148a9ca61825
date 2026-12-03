@@ -1,0 +1,51 @@
+==============================================================================
+盘点链路 E2E 核验  base=http://127.0.0.1:8000  min_cap=58
+==============================================================================
+
+[场景 A] 限长续读（cap=200B，预期多次 tooBig 缩尺后续读成功）
+  [PASS] A0 HTTP 200 code=200
+  [PASS] A1 本轮盘点成功 reason=None kind=None
+  [PASS] A2 本轮请求数≥15（含 tooBig 重发/终页/boots） requests=23
+  [PASS] A3 出现过 tooBig 且发生缩尺 toobig=3 columns={"ifName": {"title": "ifName 端口名", "requests": 15, "toobig_count": 2, "cells": 24, "final_reps": 2, "shrink_path": [[10, 5], [5, 2]]}, "ifOperStatus": {"title": "ifOperStatus 链路状态", "requests": 6, "toobig_count": 1, "cells": 24, "final_reps": 5, "shrink_path": [[10, 5]]}}
+  [PASS] A4 boots 起止一致 1->1
+  [PASS] A5 对齐出 25 个 ifIndex（1..25 并集） indices=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+  [PASS] A6 ifName 1..24 全部正确 
+  [PASS] A7 ifOperStatus 1..23 正确（7/12=down） oper7=2 oper12=2
+  [PASS] A8 ifIndex 24 缺 ifOperStatus -> status_missing/未知 
+  [PASS] A9 ifIndex 25 缺 ifName -> name_missing/未知 
+  [PASS] A10 快照统计缺项数 name_unk=1 status_unk=1
+  -- 场景 A 耗时 0.52s，请求明细：{"requests": 23, "get_requests": 2, "bulk_requests": 21, "toobig_count": 3, "elapsed_ms": 511, "boots_start": 1, "boots_end": 1, "columns": {"ifName": {"title": "ifName 端口名", "requests": 15, "toobig_count": 2, "cells": 24, "final_reps": 2, "shrink_path": [[10, 5], [5, 2]]}, "ifOperStatus": {"title": "ifOperStatus 链路状态", "requests": 6, "toobig_count": 1, "cells": 24, "final_reps": 5, "shrink_path": [[10, 5]]}}}
+
+[场景 B] 翻页中途重启换表（cap=1400，第 2 个 GETBULK 触发重启）
+  [PASS] B0 基线盘点成功（用于后续保留） reason=None
+  [PASS] B0b 基线快照含 25 行 total=25
+  [PASS] B1 本轮返回失败 ok=False kind=restart
+  [PASS] B2 失败原因为 restart（boots 变化） kind=restart reason=盘点期间检测到交换机重启/换表：snmpEngineBoots 由 1 变为 2。两列数据可能来自不同代际，本轮盘点作废，保留上一次成功盘点并标记为过时。
+  [PASS] B3 页面状态为 stale（旧盘点保留并标过时） status=stale
+  [PASS] B4 保留的是基线快照（run_id 一致，25 行旧表） kept_run=5b2b6383e859 baseline=5b2b6383e859
+  [PASS] B5 失败轮记录保留了 retained_previous 与旧快照时间 retained=True prev=5b2b6383e859
+  [PASS] B6 样例代理确已重启换表：boots=2 generation=1 表规模=16 agent={"boots": 2, "generation": 1, "table_ports": 16, "restart_count": 1}
+  -- 场景 B 失败原因：盘点期间检测到交换机重启/换表：snmpEngineBoots 由 1 变为 2。两列数据可能来自不同代际，本轮盘点作废，保留上一次成功盘点并标记为过时。
+  -- 场景 B 请求明细：{"requests": 6, "get_requests": 2, "bulk_requests": 4, "toobig_count": 0, "elapsed_ms": 518, "boots_start": 1, "boots_end": 2, "columns": {"ifName": {"title": "ifName 端口名", "requests": 2, "toobig_count": 0, "cells": 16, "final_reps": 10, "shrink_path": []}, "ifOperStatus": {"title": "ifOperStatus 链路状态", "requests": 2, "toobig_count": 0, "cells": 16, "final_reps": 10, "shrink_path": []}}}
+
+[场景 C] 极小回包上限 cap=58B（预期 reps 降到 1 仍 tooBig）
+  [PASS] C1 本轮失败 ok=False
+  [PASS] C2 失败原因为 toobig_min（最小请求仍 tooBig） kind=toobig_min reason=ifName 端口名 列在 max-repetitions=1（最小请求）时仍收到 tooBig：样例回包大小上限设置过低，单个变量绑定都装不下。请调大“回包大小上限”后重试。
+  [PASS] C3 ifName 列经历 10→5→2→1 缩尺且每档都收到 tooBig col={"title": "ifName 端口名", "requests": 4, "toobig_count": 4, "cells": 0, "final_reps": 1, "shrink_path": [[10, 5], [5, 2], [2, 1]]}
+  [PASS] C4 仍保留上次成功盘点且状态 stale status=stale kept=5b2b6383e859
+  -- 场景 C 失败原因：ifName 端口名 列在 max-repetitions=1（最小请求）时仍收到 tooBig：样例回包大小上限设置过低，单个变量绑定都装不下。请调大“回包大小上限”后重试。
+  -- 场景 C 明细：{"requests": 5, "get_requests": 1, "bulk_requests": 4, "toobig_count": 4, "elapsed_ms": 505, "boots_start": 1, "boots_end": null, "columns": {"ifName": {"title": "ifName 端口名", "requests": 4, "toobig_count": 4, "cells": 0, "final_reps": 1, "shrink_path": [[10, 5], [5, 2], [2, 1]]}}}
+
+[场景 D] 样例丢包模拟超时（客户端 timeout 由环境决定，本地脚本为 1.5s）
+  [PASS] D1 本轮失败 ok=False
+  [PASS] D2 失败原因为 timeout kind=timeout reason=SNMP 超时：No SNMP response received before timeout（retries=0，单个请求只发一次）
+  [PASS] D3 超时在约一个超时周期内返回（< 12s，未被黑hole拖死） elapsed=1.96s
+  [PASS] D4 旧盘点继续保留且 stale 
+  [PASS] D5 代理侧记录到丢包计数 dropped=1
+  -- 场景 D 耗时 1.96s；原因：SNMP 超时：No SNMP response received before timeout（retries=0，单个请求只发一次）
+
+[收尾] 代理已复位；Web 状态 status=stale，保留快照 run_id=5b2b6383e859
+
+==============================================================================
+核验结果：PASS=28  FAIL=0
+==============================================================================

@@ -1,0 +1,76 @@
+# 接入交换机端口盘点 —— 一键启动网页 + 本地样例交换机
+#
+#   docker compose up --build        # 构建并启动（前台看日志，Ctrl-C 停止）
+#   docker compose up -d --build     # 后台启动
+#   docker compose logs -f web
+#   docker compose down              # 停止并删除容器（保留 web-data 卷）
+#   docker compose down -v           # 连盘点快照卷一起删除
+#
+# 网页地址：http://localhost:8080
+# 样例 SNMP（宿主机可选调试）：udp/localhost:16101，community=public
+# 样例控制面（宿主机）：http://localhost:19090/control/state
+
+name: switch-inventory
+
+services:
+  snmp-agent:
+    build:
+      context: ./snmp-agent
+    image: switch-inventory/sample-switch:latest
+    container_name: switch-inventory-agent
+    restart: unless-stopped
+    environment:
+      SNMP_PORT: "161"
+      CONTROL_PORT: "9090"
+      AGENT_MAX_RESPONSE_BYTES: "1400"
+    ports:
+      # 仅供宿主机上的 snmpwalk / 排障使用；Web 走容器内网 snmp-agent:161
+      - "16101:161/udp"
+      - "19090:9090"
+    networks:
+      - inventory-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 3s
+
+  web:
+    build:
+      context: ./app
+    image: switch-inventory/web:latest
+    container_name: switch-inventory-web
+    restart: unless-stopped
+    depends_on:
+      snmp-agent:
+        condition: service_healthy
+    environment:
+      AGENT_HOST: "snmp-agent"
+      AGENT_SNMP_PORT: "161"
+      AGENT_CONTROL_URL: "http://snmp-agent:9090"
+      SNMP_COMMUNITY: "public"
+      SNMP_TIMEOUT: "2.0"
+      SNMP_INITIAL_REPS: "10"
+      DATA_DIR: "/data"
+      WEB_PORT: "8000"
+    ports:
+      - "8080:8000"
+    volumes:
+      - web-data:/data
+    networks:
+      - inventory-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 6s
+
+networks:
+  inventory-net:
+    driver: bridge
+
+volumes:
+  web-data:
+    name: switch-inventory-web-data

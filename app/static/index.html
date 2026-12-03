@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>接入交换机端口盘点 · SNMP GETBULK</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --brand: #1d4ed8;
+    --brand-dark: #1e40af;
+    --ok: #15803d;
+    --ok-bg: #dcfce7;
+    --bad: #b91c1c;
+    --bad-bg: #fee2e2;
+    --warn: #b45309;
+    --warn-bg: #fef3c7;
+    --unk: #475569;
+    --unk-bg: #e2e8f0;
+    --info-bg: #dbeafe;
+    --radius: 12px;
+    --shadow: 0 1px 3px rgba(15, 23, 42, .08), 0 8px 24px rgba(15, 23, 42, .06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+    background: linear-gradient(180deg, #eef2ff 0%, #f1f5f9 280px, #f1f5f9 100%);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 20px 60px; }
+  header.top {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: .5px; }
+  .subtitle { color: var(--muted); font-size: 13px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow);
+    white-space: nowrap;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; }
+  .pill.online .dot { background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+  .pill.offline .dot { background: #ef4444; box-shadow: 0 0 0 3px rgba(239,68,68,.18); }
+
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 18px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: 15.5px; margin: 0 0 14px; display: flex; align-items: center; gap: 8px; }
+  .card h2 .num {
+    width: 22px; height: 22px; border-radius: 7px; background: var(--brand);
+    color: #fff; font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  label.field { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .hint { color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 5px; }
+  .cap-row { display: flex; gap: 8px; }
+  input[type="number"] {
+    flex: 1; min-width: 0; padding: 9px 10px; border: 1px solid #cbd5e1;
+    border-radius: 8px; font-size: 14px; font-family: inherit;
+  }
+  input[type="number"]:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(29,78,216,.15); }
+  button {
+    font-family: inherit; cursor: pointer; border-radius: 8px; font-size: 13.5px;
+    font-weight: 600; border: 1px solid transparent; padding: 9px 14px;
+    transition: transform .05s ease, background .15s ease, box-shadow .15s ease;
+  }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .btn-ghost { background: #fff; border-color: #cbd5e1; color: #334155; }
+  .btn-ghost:hover:not(:disabled) { background: var(--panel-2); }
+  .btn-primary {
+    width: 100%; margin-top: 14px; padding: 13px 16px; font-size: 15.5px;
+    background: linear-gradient(180deg, #2563eb, #1d4ed8); color: #fff;
+    box-shadow: 0 6px 16px rgba(29,78,216,.32);
+  }
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, #1d4ed8, #1e40af); }
+  .btn-small { padding: 7px 11px; font-size: 12.5px; }
+  .faults { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 14px; }
+  .check {
+    display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 9px; margin-bottom: 9px;
+    background: var(--panel-2); cursor: pointer;
+  }
+  .check input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--brand); }
+  .check .t { font-weight: 600; font-size: 13.5px; }
+  .check .d { color: var(--muted); font-size: 12px; }
+  .check.armed { border-color: #f59e0b; background: var(--warn-bg); }
+
+  .banner { border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 13.5px; border: 1px solid transparent; }
+  .banner.success { background: var(--ok-bg); border-color: #86efac; color: #14532d; }
+  .banner.error { background: var(--bad-bg); border-color: #fca5a5; color: #7f1d1d; }
+  .banner.stale { background: var(--warn-bg); border-color: #fcd34d; color: #78350f; }
+  .banner.info { background: var(--info-bg); border-color: #93c5fd; color: #1e3a8a; }
+  .banner b { display: block; margin-bottom: 2px; font-size: 14px; }
+  .banner code { background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 6px; }
+  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .stat { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
+  .stat .k { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .stat .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .stat .v.accent { color: var(--brand); }
+  .stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+
+  .col-breakdown { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 720px) { .col-breakdown { grid-template-columns: 1fr; } }
+  .col-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+  .col-card .ct { font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+  .col-card table { width: 100%; font-size: 12.5px; }
+  .col-card td { padding: 2px 0; color: #334155; }
+  .col-card td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .path { color: var(--warn); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+  .table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .filters { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .filters button { border: none; border-radius: 0; padding: 7px 13px; background: #fff; color: #475569; }
+  .filters button.active { background: var(--brand); color: #fff; }
+  .count-line { color: var(--muted); font-size: 12.5px; }
+  .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table.inv { width: 100%; border-collapse: collapse; min-width: 640px; }
+  table.inv th, table.inv td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  table.inv th { background: var(--panel-2); color: #334155; font-size: 12.5px; letter-spacing: .3px; position: sticky; top: 0; }
+  table.inv tr:last-child td { border-bottom: none; }
+  table.inv tr.abnormal { background: #fffbeb; }
+  table.inv tr:hover { background: #f8fafc; }
+  table.inv tr.abnormal:hover { background: #fef3c7; }
+  td.oid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #475569; width: 90px; }
+  td.name { font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .badge.up { background: var(--ok-bg); color: var(--ok); }
+  .badge.down { background: var(--bad-bg); color: var(--bad); }
+  .badge.testing { background: var(--warn-bg); color: var(--warn); }
+  .badge.unknown { background: var(--unk-bg); color: var(--unk); }
+  .badge.missing-name { background: var(--unk-bg); color: var(--unk); }
+  .empty { text-align: center; padding: 46px 20px; color: var(--muted); }
+  .empty .big { font-size: 34px; margin-bottom: 8px; }
+  .meta-line { font-size: 12px; color: var(--muted); margin-top: 10px; word-break: break-all; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 26px; line-height: 1.8; }
+  .spin { display: inline-block; width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -2px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hidden { display: none !important; }
+  .tag-stale { display: inline-block; background: var(--warn-bg); color: var(--warn); border: 1px solid #fcd34d; border-radius: 6px; padding: 1px 8px; font-size: 11.5px; font-weight: 700; margin-left: 8px; vertical-align: middle; }
+  .tag-fresh { display: inline-block; background: var(--ok-bg); color: var(--ok); border: 1px solid #86efac; border-radius: 6px; padding: 1px 8px; font-size: 11.5px; font-weight: 700; margin-left: 8px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>接入交换机端口盘点
+        <span id="snapshotTag" class="hidden"></span>
+      </h1>
+      <div class="subtitle">FastAPI + PySNMP SNMPv2c GETBULK · 按 ifIndex 对齐 ifName / ifOperStatus · tooBig 自动缩尺续读</div>
+    </div>
+    <div id="agentPill" class="pill offline"><span class="dot"></span><span id="agentPillText">样例交换机：检测中…</span></div>
+  </header>
+
+  <div class="grid">
+    <!-- 左：控制 -->
+    <div>
+      <section class="card">
+        <h2><span class="num">1</span>盘点控制</h2>
+
+        <label class="field" for="capInput">样例回包大小上限（字节）</label>
+        <div class="cap-row">
+          <input id="capInput" type="number" min="32" max="65535" step="10" value="1400">
+          <button class="btn-ghost btn-small" id="applyCapBtn" type="button">应用上限</button>
+        </div>
+        <div class="hint" id="capHint">代理当前上限：—。调小（如 120~220）可强制触发 tooBig 缩尺与断点续读；设到 50 左右可验证“最小请求仍 tooBig”。</div>
+
+        <div class="faults">
+          <label class="check" id="restartCheckWrap">
+            <input type="checkbox" id="simRestart">
+            <span>
+              <span class="t">模拟翻页时重启换表</span>
+              <div class="d">武装样例代理：第 2 个 GETBULK 到达时 snmpEngineBoots +1 并切换为另一张端口表，验证重启检测与旧盘点保留。</div>
+            </span>
+          </label>
+          <label class="check" id="timeoutCheckWrap">
+            <input type="checkbox" id="simTimeout">
+            <span>
+              <span class="t">模拟样例超时（丢包）</span>
+              <div class="d">武装后样例在数秒内丢弃所有 SNMP 报文，客户端按超时失败处理。</div>
+            </span>
+          </label>
+        </div>
+
+        <button class="btn-primary" id="runBtn" type="button">开始盘点</button>
+        <div class="hint" style="text-align:center;margin-top:8px">
+          本轮请求数、tooBig 次数与各列续读过程会在右侧“本轮结果”中展示。
+        </div>
+      </section>
+
+      <section class="card">
+        <h2><span class="num">2</span>样例代理</h2>
+        <div id="agentInfo" style="font-size:12.5px;color:#334155;line-height:1.9">加载中…</div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn-ghost btn-small" id="resetAgentBtn" type="button">恢复样例基线（复位）</button>
+          <button class="btn-ghost btn-small" id="refreshAgentBtn" type="button">刷新代理状态</button>
+        </div>
+        <div class="hint">复位会把 boots 恢复为 1、端口表恢复基线、上限恢复 1400，并清除故障武装。</div>
+      </section>
+    </div>
+
+    <!-- 右：结果 + 表格 -->
+    <div>
+      <section class="card">
+        <h2><span class="num">3</span>本轮结果</h2>
+        <div id="runBanner" class="banner info hidden"></div>
+        <div id="runStats" class="hidden">
+          <div class="stats">
+            <div class="stat"><div class="k">本轮请求数</div><div class="v accent" id="stRequests">–</div><div class="sub">含 boots 查询与 tooBig 重发</div></div>
+            <div class="stat"><div class="k">tooBig 次数</div><div class="v" id="stToobig">–</div><div class="sub">触发缩尺的响应数</div></div>
+            <div class="stat"><div class="k">GETBULK / GET</div><div class="v" id="stBulkGet">–</div><div class="sub">翻页 / boots 查询</div></div>
+            <div class="stat"><div class="k">耗时</div><div class="v" id="stElapsed">–</div><div class="sub" id="stBoots">boots – → –</div></div>
+          </div>
+          <div class="col-breakdown" id="colBreakdown"></div>
+          <div class="meta-line" id="runMeta"></div>
+        </div>
+        <div id="runEmpty" class="hint">尚未执行盘点。点击左侧「开始盘点」，页面将通过 PySNMP 向样例交换机发送 SNMPv2c GETBULK。</div>
+      </section>
+
+      <section class="card">
+        <h2><span class="num">4</span>端口盘点（按 ifIndex 对齐）</h2>
+        <div class="table-toolbar">
+          <div class="filters">
+            <button type="button" class="active" data-filter="all">全部</button>
+            <button type="button" data-filter="abnormal">异常/未知</button>
+            <button type="button" data-filter="up">仅 up</button>
+          </div>
+          <div class="count-line" id="countLine">暂无数据</div>
+        </div>
+        <div class="table-scroll">
+          <table class="inv">
+            <thead>
+              <tr><th>ifIndex</th><th>端口名 ifName</th><th>链路状态 ifOperStatus</th><th>备注</th></tr>
+            </thead>
+            <tbody id="tbody">
+              <tr><td colspan="4"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="meta-line" id="inventoryMeta"></div>
+      </section>
+    </div>
+  </div>
+
+  <footer>
+    架构：浏览器 → FastAPI（<code>/api/inventory/run</code>）→ PySNMP SNMPv2c GETBULK → 本地样例交换机（UDP 161）<br>
+    两列读完且 snmpEngineBoots 不变才更新盘点；失败时保留上次快照并标记过时。Docker Compose 一键启动网页与样例。
+  </footer>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let currentFilter = "all";
+let lastState = null;
+let running = false;
+
+function esc(s) {
+  if (s === null || s === undefined) return "";
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+async function api(path, options) {
+  const resp = await fetch(path, options || {});
+  let data = null;
+  try { data = await resp.json(); } catch (e) { /* ignore */ }
+  if (!resp.ok && (!data || data.ok !== false)) {
+    throw new Error("HTTP " + resp.status);
+  }
+  return data;
+}
+
+function renderAgent(agent) {
+  const pill = $("agentPill");
+  if (!agent) {
+    pill.className = "pill offline";
+    $("agentPillText").textContent = "样例交换机：控制面不可达";
+    $("agentInfo").innerHTML = '<span style="color:#b91c1c">无法连接样例代理控制面（' + esc(window.__AGENT_URL__ || "") + '）。请确认 Docker Compose 服务已启动。</span>';
+    return;
+  }
+  pill.className = "pill online";
+  pill.querySelector(".dot").style.background = "";
+  $("agentPillText").textContent = "样例交换机在线 · boots=" + agent.boots + " · 表代际 " + agent.generation;
+  if (document.activeElement !== $("capInput")) {
+    $("capInput").value = agent.max_response_bytes;
+  }
+  $("capHint").textContent = "代理当前上限：" + agent.max_response_bytes +
+    " 字节｜累计 SNMP 请求 " + agent.snmp_requests_total +
+    "（GETBULK " + agent.bulk_requests_total + "）｜tooBig 已发 " +
+    agent.toobig_sent_total + "｜重启次数 " + agent.restart_count +
+    (agent.fault_active ? "｜⚠ 丢包故障生效中（剩 " + agent.fault_remaining_seconds + "s）" : "");
+  const ev = (agent.recent_events || []).slice(-5).reverse().map(e =>
+    '<div>· ' + esc(e.message) + '</div>').join("");
+  $("agentInfo").innerHTML =
+    '<div>snmpEngineBoots：<b>' + agent.boots + '</b>　端口表规模：<b>' + agent.table_ports + '</b> 行</div>' +
+    '<div>重启武装：' + (agent.restart_armed ? '已武装（第 ' + agent.trigger_on_bulk + ' 个 GETBULK 触发，已计数 ' + agent.bulks_since_arm + '）' : '未武装') + '</div>' +
+    '<div>最近事件：</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto">' + (ev || '<div>（无）</div>') + '</div>';
+}
+
+function statusBadge(row) {
+  if (row.status_missing || row.ifOperStatus === null || row.ifOperStatus === undefined) {
+    return '<span class="badge unknown">未知</span>';
+  }
+  const t = row.oper_text || "unknown";
+  const cls = ["up", "down", "testing"].includes(t) ? t : "unknown";
+  const text = row.oper_label || ("code " + row.ifOperStatus);
+  return '<span class="badge ' + cls + '" title="ifOperStatus=' + row.ifOperStatus + '">' + esc(text) + '</span>';
+}
+
+function nameCell(row) {
+  if (row.name_missing || row.ifName === null || row.ifName === undefined) {
+    return '<span class="badge missing-name">未知</span>';
+  }
+  return esc(row.ifName);
+}
+
+function rowMatches(row, filter) {
+  if (filter === "abnormal") return row.name_missing || row.status_missing || row.ifOperStatus === 2 || row.ifOperStatus === 3;
+  if (filter === "up") return row.ifOperStatus === 1;
+  return true;
+}
+
+function renderInventory(state) {
+  const inv = state.inventory;
+  const tag = $("snapshotTag");
+  if (!inv) {
+    tag.className = "hidden";
+    $("tbody").innerHTML = '<tr><td colspan="4"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单</div></td></tr>';
+    $("countLine").textContent = "暂无数据";
+    $("inventoryMeta").textContent = "";
+    return;
+  }
+  const stale = state.status === "stale";
+  tag.className = stale ? "tag-stale" : "tag-fresh";
+  tag.textContent = stale ? "当前展示：上次成功盘点（已过时）" : "当前盘点：最新";
+
+  const rows = (inv.rows || []).filter(r => rowMatches(r, currentFilter));
+  const total = inv.rows.length;
+  const abnormal = inv.rows.filter(r => r.name_missing || r.status_missing || r.ifOperStatus !== 1).length;
+  $("countLine").innerHTML = "共 <b>" + total + "</b> 个 ifIndex · 异常/缺项 <b style='color:#b45309'>" + abnormal +
+    "</b> · 当前筛选显示 " + rows.length + " 行";
+
+  $("tbody").innerHTML = rows.length ? rows.map(r => {
+    const abnormalRow = (r.name_missing || r.status_missing || r.ifOperStatus === 2 || r.ifOperStatus === 3) ? " class=\"abnormal\"" : "";
+    const notes = [];
+    if (r.name_missing) notes.push("ifName 缺项");
+    if (r.status_missing) notes.push("ifOperStatus 缺项");
+    if (r.ifOperStatus === 2) notes.push("链路断开");
+    return "<tr" + abnormalRow + "><td class='oid'>" + r.ifIndex + "</td><td class='name'>" + nameCell(r) +
+      "</td><td>" + statusBadge(r) + "</td><td style='color:#64748b;font-size:12.5px'>" + esc(notes.join("；") || "—") + "</td></tr>";
+  }).join("") : '<tr><td colspan="4"><div class="empty">当前筛选下没有端口</div></td></tr>';
+
+  $("inventoryMeta").innerHTML =
+    "快照时间：" + esc(inv.captured_at) + "　·　来源：" + esc(inv.source || "") +
+    "　·　snmpEngineBoots=" + esc(inv.snmp_engine_boots) +
+    "　·　该轮请求数：" + esc(inv.request_count) +
+    (inv.applied_cap ? "　·　回包上限：" + esc(inv.applied_cap) + "B" : "") +
+    "　·　快照文件：" + esc(state.config && state.config.snapshot_file || "");
+}
+
+function renderRun(run, status) {
+  const banner = $("runBanner");
+  const stats = $("runStats");
+  if (!run) {
+    banner.className = "banner info hidden";
+    stats.classList.add("hidden");
+    $("runEmpty").classList.remove("hidden");
+    return;
+  }
+  $("runEmpty").classList.add("hidden");
+  stats.classList.remove("hidden");
+
+  const meta = run.meta || {};
+  const flags = [];
+  if (run.flags && run.flags.simulate_restart) flags.push("重启换表模拟");
+  if (run.flags && run.flags.simulate_timeout) flags.push("超时模拟");
+  const flagTxt = flags.length ? "（故障注入：" + flags.join("、") + "）" : "";
+
+  if (run.ok) {
+    banner.className = "banner success";
+    banner.innerHTML = "<b>✅ 盘点成功" + flagTxt + "</b>" +
+      "两列已读完且 snmpEngineBoots 保持不变（" + (meta.boots_start ?? "?") + " → " + (meta.boots_end ?? "?") +
+      "），盘点结果已更新。" + (run.setup_notes && run.setup_notes.length ? "<br>" + run.setup_notes.map(esc).join("<br>") : "");
+  } else {
+    let cls = "banner error";
+    let title = "❌ 本轮盘点失败";
+    if (run.error_kind === "restart") { cls = "banner stale"; title = "⚠️ 检测到中途重启 / 换表"; }
+    else if (run.error_kind === "timeout") { title = "⏱️ 样例超时无响应"; }
+    else if (run.error_kind === "toobig_min") { title = "📦 最小请求仍收到 tooBig"; }
+    else if (run.error_kind === "control_unreachable") { title = "🔌 控制面不可达"; }
+    banner.className = cls;
+    let html = "<b>" + title + flagTxt + "</b>" + esc(run.reason || "未知错误");
+    if (run.retained_previous && run.inventory) {
+      html += "<br><span style='font-weight:700'>已保留上次成功盘点（" + esc(run.previous_captured_at || "") +
+        "）并标记为过时，下方表格仍展示该快照。</span>";
+    } else if (status === "empty") {
+      html += "<br><span style='font-weight:700'>此前没有成功盘点，表格暂无数据。</span>";
+    }
+    if (run.setup_notes && run.setup_notes.length) html += "<br>" + run.setup_notes.map(esc).join("<br>");
+    banner.innerHTML = html;
+  }
+
+  $("stRequests").textContent = meta.requests ?? "–";
+  $("stToobig").textContent = meta.toobig_count ?? "–";
+  $("stBulkGet").textContent = ((meta.bulk_requests ?? 0) + " / " + (meta.get_requests ?? 0));
+  $("stElapsed").textContent = (run.elapsed_ms ?? meta.elapsed_ms ?? "–") + " ms";
+  $("stBoots").textContent = "boots " + (meta.boots_start ?? "?") + " → " + (meta.boots_end ?? "?");
+
+  const cols = meta.columns || {};
+  $("colBreakdown").innerHTML = Object.values(cols).map(c => {
+    const path = (c.shrink_path || []).map(p => p[0] + "→" + p[1]).join("，");
+    return '<div class="col-card"><div class="ct">' + esc(c.title) + '</div>' +
+      '<table><tr><td>GETBULK 请求</td><td>' + c.requests + '</td></tr>' +
+      '<tr><td>tooBig 响应</td><td>' + c.toobig_count + '</td></tr>' +
+      '<tr><td>收集单元格</td><td>' + c.cells + '</td></tr>' +
+      '<tr><td>最终 max-repetitions</td><td>' + c.final_reps + '</td></tr>' +
+      (path ? '<tr><td>缩尺路径</td><td class="path">' + esc(path) + '</td></tr>' : '') +
+      '</table></div>';
+  }).join("");
+
+  $("runMeta").textContent = "run_id=" + run.run_id + "　开始 " + run.started_at + "　结束 " +
+    (run.finished_at || "–") + (run.applied_cap ? "　本轮应用回包上限 " + run.applied_cap + "B" : "");
+}
+
+async function refreshState() {
+  try {
+    const state = await api("/api/state");
+    lastState = state;
+    renderAgent(state.agent);
+    renderInventory(state);
+    if (state.last_run) renderRun(state.last_run, state.status);
+    return state;
+  } catch (e) {
+    renderAgent(null);
+  }
+}
+
+async function applyCap() {
+  const cap = parseInt($("capInput").value, 10);
+  if (!Number.isInteger(cap) || cap < 32 || cap > 65535) {
+    alert("请输入 32~65535 之间的整数字节数");
+    return;
+  }
+  $("applyCapBtn").disabled = true;
+  try {
+    const r = await api("/api/config/cap", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ max_response_bytes: cap })
+    });
+    if (r.ok === false) throw new Error(r.error || "设置失败");
+    await refreshState();
+  } catch (e) {
+    alert("应用回包上限失败：" + e.message);
+  } finally {
+    $("applyCapBtn").disabled = false;
+  }
+}
+
+async function runInventory() {
+  if (running) return;
+  const cap = parseInt($("capInput").value, 10);
+  const payload = {
+    cap_bytes: Number.isInteger(cap) ? cap : null,
+    simulate_restart: $("simRestart").checked,
+    simulate_timeout: $("simTimeout").checked,
+  };
+  running = true;
+  const btn = $("runBtn");
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span>盘点进行中…（GETBULK 翻页 / 故障等待）';
+  $("runEmpty").classList.add("hidden");
+  try {
+    const r = await api("/api/inventory/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    renderRun(r.run, r.status);
+    renderInventory(r);
+    await refreshState();
+    // 一次性故障复选框：盘点后复位勾选与高亮，方便连续试验
+    $("simRestart").checked = false;
+    $("simTimeout").checked = false;
+    $("restartCheckWrap").classList.remove("armed");
+    $("timeoutCheckWrap").classList.remove("armed");
+  } catch (e) {
+    $("runBanner").className = "banner error";
+    $("runBanner").innerHTML = "<b>❌ 请求失败</b>" + esc(e.message);
+    $("runBanner").classList.remove("hidden");
+  } finally {
+    running = false;
+    btn.disabled = false;
+    btn.textContent = "开始盘点";
+  }
+}
+
+$("runBtn").addEventListener("click", runInventory);
+$("applyCapBtn").addEventListener("click", applyCap);
+$("resetAgentBtn").addEventListener("click", async () => {
+  if (!confirm("确定把样例交换机复位为基线状态（boots=1、原端口表、上限 1400）？")) return;
+  $("resetAgentBtn").disabled = true;
+  try {
+    await api("/api/agent/reset", { method: "POST" });
+    $("simRestart").checked = false;
+    $("simTimeout").checked = false;
+    await refreshState();
+  } catch (e) { alert("复位失败：" + e.message); }
+  finally { $("resetAgentBtn").disabled = false; }
+});
+$("refreshAgentBtn").addEventListener("click", refreshState);
+
+document.querySelectorAll(".filters button").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".filters button").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    currentFilter = b.dataset.filter;
+    if (lastState) renderInventory(lastState);
+  });
+});
+$("simRestart").addEventListener("change", e => $("restartCheckWrap").classList.toggle("armed", e.target.checked));
+$("simTimeout").addEventListener("change", e => $("timeoutCheckWrap").classList.toggle("armed", e.target.checked));
+$("capInput").addEventListener("keydown", e => { if (e.key === "Enter") applyCap(); });
+
+refreshState();
+setInterval(refreshState, 5000);
+</script>
+</body>
+</html>
