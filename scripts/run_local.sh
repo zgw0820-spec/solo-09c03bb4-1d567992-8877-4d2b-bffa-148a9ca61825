@@ -33,7 +33,7 @@ echo "[run-local] 启动 FastAPI 网页  http://127.0.0.1:8000"
 cd "$ROOT/app"
 AGENT_HOST=127.0.0.1 AGENT_SNMP_PORT=1161 \
 AGENT_CONTROL_URL=http://127.0.0.1:19090 \
-DATA_DIR="$RUNTIME" SNMP_COMMUNITY=public SNMP_TIMEOUT=1.5 SNMP_INITIAL_REPS=10 \
+DATA_DIR="$RUNTIME" SNMP_COMMUNITY=public SNMP_TIMEOUT="${SNMP_TIMEOUT:-1.5}" SNMP_INITIAL_REPS=10 \
 WEB_PORT=8000 \
   nohup "$PY" -m uvicorn main:app --host 127.0.0.1 --port 8000 \
   > "$LOGS/web.log" 2>&1 &
@@ -47,7 +47,8 @@ for i in $(seq 1 40); do
     echo "  盘点页      http://127.0.0.1:8000/"
     echo "  代理状态    http://127.0.0.1:19090/control/state"
     echo "  日志        $LOGS/agent.log , $LOGS/web.log"
-    echo "  核验脚本    python3 tests/verify_scenarios.py"
+    echo "  核验脚本1  python3 tests/verify_scenarios.py        # 盘点四场景 28 断言"
+    echo "  核验脚本2  python3 tests/verify_cutover.py          # 割接核验 63 断言"
     exit 0
   fi
   sleep 0.5

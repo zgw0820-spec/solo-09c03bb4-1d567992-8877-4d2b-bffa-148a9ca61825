@@ -11,7 +11,7 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY main.py snmp_poller.py /app/
+COPY main.py snmp_poller.py cutover.py /app/
 COPY static /app/static
 
 RUN mkdir -p /data

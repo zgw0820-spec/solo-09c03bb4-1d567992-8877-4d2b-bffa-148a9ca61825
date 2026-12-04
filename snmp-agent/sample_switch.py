@@ -11,18 +11,25 @@
 实现的 MIB 对象：
   1.3.6.1.6.3.10.2.1.6.0   snmpEngineBoots        INTEGER
   1.3.6.1.2.1.1.1.0        sysDescr               OCTET STRING
+  1.3.6.1.2.1.1.3.0        sysUpTime              TimeTicks（百分之一秒，自本次启动）
   1.3.6.1.2.1.2.2.1.1.<i>  ifIndex               INTEGER
   1.3.6.1.2.1.2.2.1.8.<i>  ifOperStatus          INTEGER (1 up / 2 down / ...)
+  1.3.6.1.2.1.2.2.1.9.<i>  ifLastChange          TimeTicks（端口最近一次链路变化的 sysUpTime 时刻；0=无记录）
   1.3.6.1.2.1.31.1.1.1.1.<i> ifName              OCTET STRING
 
 控制面（HTTP，默认 9090）：
   GET  /healthz
-  GET  /control/state
+  GET  /control/state        # 含 clock 与 cutover.timeline（每口 ifLastChange 对应墙钟时刻）
   GET  /control/events
   POST /control/config        {"max_response_bytes": 120}
-  POST /control/arm-restart    {"on_bulk": 2}   # 第 N 个 GETBULK 到达时重启换表
+  POST /control/arm-restart   {"on_bulk": 2}   # 第 N 个 GETBULK 到达时重启换表
+  POST /control/arm-restart-get {"on_get": 2}  # 第 N 个 GET 到达时重启换表（割接补查）
+  POST /control/arm-first-delay {"delay_ms": 900}  # 下一个 GET 回包前一次性延迟
+  POST /control/arm-refap     {"if_index": 13, "on_get": 2}  # 第 N 个 GET 时让该口再次变动
+  POST /control/arm-omit-lc   {"if_index": 2}  # 下一个含该口 ifLastChange 的 GET 缺该项
   POST /control/fault         {"mode": "blackhole", "seconds": 6}
-  POST /control/reset         # 恢复出厂样例表、boots=1、清除故障与武装
+  POST /control/disarm        # 清除全部一次性武装（重启/再变/缺项/首查延迟）
+  POST /control/reset         # 恢复出厂样例表、boots=1、重建割接时间线、清除故障与武装
 
 环境变量：
   SNMP_PORT                 UDP 监听端口（默认 161）
@@ -37,14 +44,17 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional
 
 # ---------------------------------------------------------------------------
 # SNMP OID 常量（元组形式，便于按数值做字典序比较）
 # ---------------------------------------------------------------------------
 OID_BOOTS = (1, 3, 6, 1, 6, 3, 10, 2, 1, 6, 0)
 OID_SYSDESCR = (1, 3, 6, 1, 2, 1, 1, 1, 0)
+OID_SYSUPTIME = (1, 3, 6, 1, 2, 1, 1, 3, 0)
 PREFIX_IFINDEX = (1, 3, 6, 1, 2, 1, 2, 2, 1, 1)
 PREFIX_IFOPER = (1, 3, 6, 1, 2, 1, 2, 2, 1, 8)
+PREFIX_IFLASTCHANGE = (1, 3, 6, 1, 2, 1, 2, 2, 1, 9)
 PREFIX_IFNAME = (1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1)
 
 SNMP_VERSION_V2C = 1
@@ -138,6 +148,17 @@ def enc_integer(value: int) -> bytes:
     return ber_tlv(0x02, body)
 
 
+def enc_timeticks(value: int) -> bytes:
+    """TimeTicks ::= [APPLICATION 3] IMPLICIT INTEGER，BER tag=0x43；
+    内容沿用整数的最小编码（本样例数值远小于 2^31）。单位：百分之一秒。"""
+    value = int(value)
+    if value == 0:
+        body = b"\x00"
+    else:
+        body = value.to_bytes((value.bit_length() + 8) // 8, "big", signed=True)
+    return ber_tlv(0x43, body)
+
+
 def enc_octet_string(text: str) -> bytes:
     return ber_tlv(0x04, text.encode("utf-8"))
 
@@ -224,6 +245,7 @@ def make_baseline_table() -> dict:
       ifIndex 1..23 完整（7、12 为 down，其余 up）
       ifIndex 24 有 ifName、故意缺 ifOperStatus  -> 盘点状态列应显示“未知”
       ifIndex 25 有 ifOperStatus、故意缺 ifName  -> 盘点名称列应显示“未知”
+    每个端口的 ifLastChange 时间线由 SwitchState.apply_cutover_timeline 填充。
     """
     table = {}
     for i in range(1, 24):
@@ -247,13 +269,31 @@ def make_restart_table() -> dict:
     return table
 
 
+# 割接演练时间线：相对“时间线锚点”（复位/启动时刻）的秒偏移。
+#   1..12  最近变化在锚点前 60~170s（割接时刻建议取锚点-45s -> 全部“割接前”）
+#   13..23 最近变化在锚点前 30~10s（同一割接时刻 -> 全部“割接后”）
+#   24     锚点前 15s
+#   25     ifLastChange=0：没有变化记录，核验时不判前后
+BASELINE_TIMELINE_OFFSET = {
+    **{i: -(60 + 10 * (i - 1)) for i in range(1, 13)},
+    **{i: -(30 - 2 * (i - 13)) for i in range(13, 24)},
+    24: -15,
+    25: None,  # 0 = 无变化记录
+}
+SUGGESTED_CUTOVER_OFFSET = -45.0  # 落在前组（最新 -60s）与后组（最旧 -30s）之间
+
+
 class SwitchState:
     def __init__(self):
         self.lock = threading.RLock()
-        self.boot_time = time.time()
+        # 样例启动时刻假装在 300s 前，保证时间线里“过去的变化”对应的
+        # ifLastChange 刻度（相对 sysUpTime 纪元）为非负。
+        self.boot_time = time.time() - 300.0
+        self.timeline_anchor = time.time()
         self.boots = 1
         self.generation = 0
         self.table = make_baseline_table()
+        self.apply_cutover_timeline(self.timeline_anchor)
         self.max_response_bytes = int(
             os.environ.get("AGENT_MAX_RESPONSE_BYTES", "1400")
         )
@@ -261,7 +301,22 @@ class SwitchState:
         self.restart_armed = False
         self.trigger_on_bulk = 2
         self.bulks_since_arm = 0
+        # 重启武装（割接核验用）：收到第 trigger_on_get 个 PDU GET 时重启换表
+        self.restart_get_armed = False
+        self.trigger_on_get = 2
+        self.gets_since_restart_arm = 0
         self.restart_count = 0
+        # 首查回包延迟（一次性）：下一个 GET 构造完回包后、发出前睡眠
+        self.first_delay_armed = False
+        self.first_delay_ms = 0
+        # 补查期间单口再变武装：第 trigger_on_get 个 GET 处理时刷新目标口 ifLastChange
+        self.refap_armed = False
+        self.refap_if_index: Optional[int] = None
+        self.refap_on_get = 2
+        self.gets_since_arm = 0
+        self.refap_fired: Optional[dict] = None
+        # 缺项注入（一次性）：下一个 GET 响应中省略目标口的 ifLastChange
+        self.omit_lc_once: Optional[int] = None
         # 超时注入：drop_until 之前丢弃所有 SNMP 报文（模拟无响应）
         self.drop_until = 0.0
         self.blackhole_seconds = 0
@@ -273,10 +328,50 @@ class SwitchState:
         self.dropped_total = 0
         self.events = deque(maxlen=40)
 
+    def apply_cutover_timeline(self, anchor: float):
+        """按 BASELINE_TIMELINE_OFFSET 给当前表填充 ifLastChange 刻度值。
+        刻度以 self.boot_time 为 sysUpTime 纪元（单位 cs）。"""
+        with self.lock:
+            self.timeline_anchor = anchor
+            for idx, row in self.table.items():
+                offset = BASELINE_TIMELINE_OFFSET.get(idx, -5 - idx)
+                if offset is None:
+                    row["last_change"] = 0
+                else:
+                    epoch = anchor + float(offset)
+                    row["last_change"] = max(0, int(round((epoch - self.boot_time) * 100)))
+
     def log(self, message: str):
         line = f"{time.strftime('%H:%M:%S')} {message}"
         print(f"[agent] {line}", flush=True)
         self.events.append({"ts": round(time.time(), 3), "message": message})
+
+    def cutover_timeline(self) -> dict:
+        with self.lock:
+            now = time.time()
+            ports = {}
+            for idx, row in sorted(self.table.items()):
+                lc = row.get("last_change")
+                ce = self.boot_time + (lc / 100.0) if lc else None
+                ports[str(idx)] = {
+                    "if_index": idx,
+                    "name": row.get("name"),
+                    "oper": row.get("oper"),
+                    "last_change_cs": lc,
+                    "last_change_epoch": round(ce, 3) if ce is not None else None,
+                }
+            return {
+                "clock": {
+                    "boot_time_epoch": round(self.boot_time, 3),
+                    "now_epoch": round(now, 3),
+                    "uptime_cs": int((now - self.boot_time) * 100),
+                    "boots": self.boots,
+                },
+                "timeline_anchor_epoch": round(self.timeline_anchor, 3),
+                "suggested_cutover_epoch": round(
+                    self.timeline_anchor + SUGGESTED_CUTOVER_OFFSET, 3),
+                "ports": ports,
+            }
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -289,7 +384,18 @@ class SwitchState:
                 "restart_armed": self.restart_armed,
                 "trigger_on_bulk": self.trigger_on_bulk,
                 "bulks_since_arm": self.bulks_since_arm,
+                "restart_get_armed": self.restart_get_armed,
+                "trigger_on_get": self.trigger_on_get,
+                "gets_since_restart_arm": self.gets_since_restart_arm,
                 "restart_count": self.restart_count,
+                "first_delay_armed": self.first_delay_armed,
+                "first_delay_ms": self.first_delay_ms,
+                "refap_armed": self.refap_armed,
+                "refap_if_index": self.refap_if_index,
+                "refap_on_get": self.refap_on_get,
+                "gets_since_arm": self.gets_since_arm,
+                "refap_fired": self.refap_fired,
+                "omit_lc_once": self.omit_lc_once,
                 "snmp_requests_total": self.snmp_requests_total,
                 "bulk_requests_total": self.bulk_requests_total,
                 "get_requests_total": self.get_requests_total,
@@ -298,21 +404,38 @@ class SwitchState:
                 "fault_active": now < self.drop_until,
                 "fault_remaining_seconds": max(0.0, round(self.drop_until - now, 2)),
                 "uptime_seconds": round(now - self.boot_time, 1),
+                "cutover": self.cutover_timeline(),
                 "recent_events": list(self.events)[-12:],
             }
 
     def reset(self):
         with self.lock:
+            # 夹具复位：boots 回到 1；假装本次启动发生在 300s 前，
+            # 并以当前时刻为锚点重建割接时间线（所有 ifLastChange 刻度为正）。
+            self.boot_time = time.time() - 300.0
+            self.timeline_anchor = time.time()
             self.boots = 1
             self.generation = 0
             self.table = make_baseline_table()
+            self.apply_cutover_timeline(self.timeline_anchor)
             self.max_response_bytes = int(
                 os.environ.get("AGENT_MAX_RESPONSE_BYTES", "1400")
             )
             self.restart_armed = False
             self.trigger_on_bulk = 2
             self.bulks_since_arm = 0
+            self.restart_get_armed = False
+            self.trigger_on_get = 2
+            self.gets_since_restart_arm = 0
             self.restart_count = 0
+            self.first_delay_armed = False
+            self.first_delay_ms = 0
+            self.refap_armed = False
+            self.refap_if_index = None
+            self.refap_on_get = 2
+            self.gets_since_arm = 0
+            self.refap_fired = None
+            self.omit_lc_once = None
             self.drop_until = 0.0
             self.blackhole_seconds = 0
             self.snmp_requests_total = 0
@@ -321,7 +444,7 @@ class SwitchState:
             self.toobig_sent_total = 0
             self.dropped_total = 0
             self.events.clear()
-            self.log("control: reset -> baseline table, boots=1, cap=%d"
+            self.log("control: reset -> baseline table + cutover timeline, boots=1, cap=%d"
                      % self.max_response_bytes)
 
     def set_cap(self, cap: int):
@@ -339,13 +462,103 @@ class SwitchState:
             self.log(f"control: arm restart-on-bulk #{self.trigger_on_bulk}")
         return self.snapshot()
 
+    def arm_first_delay(self, delay_ms: int):
+        delay_ms = max(0, min(4000, int(delay_ms)))
+        with self.lock:
+            self.first_delay_armed = delay_ms > 0
+            self.first_delay_ms = delay_ms
+            self.log(f"control: arm first-GET delay {delay_ms}ms (one-shot)")
+        return self.snapshot()
+
+    def take_first_delay(self) -> int:
+        """GET 处理时调用：取出并清除一次性首查延迟。"""
+        with self.lock:
+            if not self.first_delay_armed:
+                return 0
+            ms = self.first_delay_ms
+            self.first_delay_armed = False
+            self.first_delay_ms = 0
+            return ms
+
+    def arm_refap(self, if_index: int, on_get: int = 2):
+        with self.lock:
+            self.refap_armed = True
+            self.refap_if_index = int(if_index)
+            self.refap_on_get = max(1, int(on_get))
+            self.gets_since_arm = 0
+            self.refap_fired = None
+            self.log(f"control: arm re-flap port {self.refap_if_index} on GET #{self.refap_on_get}")
+        return self.snapshot()
+
+    def arm_omit_lc(self, if_index: int):
+        with self.lock:
+            self.omit_lc_once = int(if_index)
+            self.log(f"control: arm omit ifLastChange.{int(if_index)} in next GET")
+        return self.snapshot()
+
+    def take_omit_lc(self) -> Optional[int]:
+        with self.lock:
+            idx = self.omit_lc_once
+            self.omit_lc_once = None
+            return idx
+
+    def note_get_and_maybe_refap(self) -> Optional[dict]:
+        """每个 PDU GET 到达时调用；命中再变触发点则在构造回包前刷新目标口。"""
+        with self.lock:
+            if not self.refap_armed:
+                return None
+            self.gets_since_arm += 1
+            if self.gets_since_arm < self.refap_on_get:
+                return None
+            self.refap_armed = False
+            idx = self.refap_if_index
+            fired = {"if_index": idx, "on_get": self.refap_on_get,
+                     "at_epoch": round(time.time(), 3)}
+            row = self.table.get(idx)
+            if row is None:
+                fired["error"] = "target ifIndex not present in current table"
+                self.refap_fired = fired
+                self.log(f"*** REFAP ARM FIRED but port {idx} not in table")
+                return fired
+            old_lc = row.get("last_change")
+            old_oper = row.get("oper")
+            new_cs = int((time.time() - self.boot_time) * 100)
+            row["last_change"] = new_cs
+            # 模拟真实链路抖动：同时翻转 ifOperStatus（up<->down；缺状态则置 up）
+            if old_oper == 2:
+                row["oper"] = 1
+            else:
+                row["oper"] = 2
+            fired.update({
+                "old_last_change_cs": old_lc,
+                "new_last_change_cs": new_cs,
+                "old_oper": old_oper,
+                "new_oper": row["oper"],
+                "new_last_change_epoch": round(self.boot_time + new_cs / 100.0, 3),
+            })
+            self.refap_fired = fired
+            self.log(
+                f"*** SIMULATED RE-FLAP port {idx}: ifLastChange {old_lc} -> {new_cs} cs, "
+                f"ifOperStatus {old_oper} -> {row['oper']}（补查期间端口再次变动）"
+            )
+            return fired
+
     def disarm(self):
         with self.lock:
-            was_armed = self.restart_armed
+            had = (self.restart_armed or self.restart_get_armed or
+                   self.refap_armed or self.first_delay_armed or
+                   self.omit_lc_once is not None)
             self.restart_armed = False
             self.bulks_since_arm = 0
-            if was_armed:
-                self.log("control: restart arm cleared (round cleanup)")
+            self.restart_get_armed = False
+            self.gets_since_restart_arm = 0
+            self.refap_armed = False
+            self.gets_since_arm = 0
+            self.first_delay_armed = False
+            self.first_delay_ms = 0
+            self.omit_lc_once = None
+            if had:
+                self.log("control: all one-shot arms cleared (round cleanup)")
         return self.snapshot()
 
     def set_blackhole(self, seconds: float):
@@ -357,6 +570,35 @@ class SwitchState:
                      if seconds > 0 else "control: blackhole cleared")
         return self.snapshot()
 
+    def arm_restart_on_get(self, on_get: int = 2):
+        with self.lock:
+            self.restart_get_armed = True
+            self.trigger_on_get = max(1, int(on_get))
+            self.gets_since_restart_arm = 0
+            self.log(f"control: arm restart-on-GET #{self.trigger_on_get}")
+        return self.snapshot()
+
+    def _do_restart_swap(self):
+        """调用方需持有 self.lock。执行 boots+1、换表、重置时钟/时间线。"""
+        old_boots = self.boots
+        self.boots += 1
+        self.generation += 1
+        self.table = make_restart_table()
+        # 重启后 sysUpTime 纪元重置：假装新启动 60s，并给新表一条短时间线
+        self.boot_time = time.time() - 60.0
+        self.timeline_anchor = time.time()
+        for idx, row in self.table.items():
+            # 变化发生在锚点前 (5+idx) 秒，对应刻度为正
+            row["last_change"] = max(
+                0, int(round((self.timeline_anchor - (5 + idx) - self.boot_time) * 100))
+            )
+        self.restart_count += 1
+        self.log(
+            f"*** SIMULATED RESTART + TABLE SWAP: boots {old_boots} -> {self.boots}, "
+            f"generation={self.generation}, new table has {len(self.table)} ports"
+        )
+        return old_boots, self.boots
+
     def maybe_restart_on_bulk(self) -> bool:
         """GETBULK 到达时调用；命中触发点则执行重启换表。返回是否发生重启。"""
         with self.lock:
@@ -366,15 +608,19 @@ class SwitchState:
             if self.bulks_since_arm < self.trigger_on_bulk:
                 return False
             self.restart_armed = False
-            old_boots = self.boots
-            self.boots += 1
-            self.generation += 1
-            self.table = make_restart_table()
-            self.restart_count += 1
-            self.log(
-                f"*** SIMULATED RESTART + TABLE SWAP: boots {old_boots} -> {self.boots}, "
-                f"generation={self.generation}, new table has {len(self.table)} ports"
-            )
+            self._do_restart_swap()
+            return True
+
+    def maybe_restart_on_get(self) -> bool:
+        """GET 到达时调用（割接核验补查重启场景）；命中触发点则重启换表。"""
+        with self.lock:
+            if not self.restart_get_armed:
+                return False
+            self.gets_since_restart_arm += 1
+            if self.gets_since_restart_arm < self.trigger_on_get:
+                return False
+            self.restart_get_armed = False
+            self._do_restart_swap()
             return True
 
 
@@ -387,8 +633,10 @@ STATE = SwitchState()
 def build_mib_view() -> list:
     """返回按 OID 数值字典序排序的全部可读实例 [(oid_arcs, value_tlv), ...]。"""
     with STATE.lock:
+        uptime_cs = int((time.time() - STATE.boot_time) * 100)
         view = [
             (OID_BOOTS, enc_integer(STATE.boots)),
+            (OID_SYSUPTIME, enc_timeticks(max(0, uptime_cs))),
             (OID_SYSDESCR, enc_octet_string(
                 f"GSB sample access switch; gen={STATE.generation}; boots={STATE.boots}"
             )),
@@ -399,6 +647,9 @@ def build_mib_view() -> list:
                 view.append((PREFIX_IFNAME + (idx,), enc_octet_string(row["name"])))
             if row.get("oper") is not None:
                 view.append((PREFIX_IFOPER + (idx,), enc_integer(row["oper"])))
+            if row.get("last_change") is not None:
+                view.append((PREFIX_IFLASTCHANGE + (idx,),
+                             enc_timeticks(max(0, int(row["last_change"])))))
     view.sort(key=lambda item: item[0])
     return view
 
@@ -474,10 +725,29 @@ def enforce_size(msg: dict, response: bytes) -> bytes:
 def handle_get(msg: dict) -> bytes:
     with STATE.lock:
         STATE.get_requests_total += 1
+    # 补查期间重启：必须在构造回包之前换表，使本回包即来自新启动纪元
+    STATE.maybe_restart_on_get()
+    # 补查期间单口再变：必须在构造回包（采样 sysUpTime/ifLastChange）之前触发，
+    # 这样命中的这个 GET 回包本身就携带新的 ifLastChange。
+    STATE.note_get_and_maybe_refap()
+    omit_idx = STATE.take_omit_lc()
+
+    # 首查回包延迟（一次性）：在采样 sysUpTime 之前等待，使客户端按
+    # 发包/收包时刻推算出的首查区间向变化时刻之前展宽（宽度≈延迟+RTT），
+    # 便于把割接时刻稳定落在首查区间内以触发补查。
+    delay_ms = STATE.take_first_delay()
+    if delay_ms > 0:
+        STATE.log(f"first-GET delay injection: hold processing {delay_ms}ms")
+        time.sleep(delay_ms / 1000.0)
+
     view = build_mib_view()
     varbinds = []
     error_index = 0
     for pos, var in enumerate(msg["variables"], start=1):
+        # 缺项注入：该 OID（指定口的 ifLastChange）在本回包中故意省略
+        if omit_idx is not None and var["oid"] == PREFIX_IFLASTCHANGE + (omit_idx,):
+            STATE.log(f"omit injection: skip ifLastChange.{omit_idx} in this GET response")
+            continue
         value_tlv = find_exact(var["oid"], view)
         if value_tlv is None:
             error_index = pos
@@ -630,6 +900,27 @@ class ControlHandler(BaseHTTPRequestHandler):
             on_bulk = int(data.get("on_bulk", 2))
             snap = STATE.arm_restart(on_bulk)
             self._send_json(200, {"ok": True, "armed": True, "state": snap})
+        elif path == "/control/arm-restart-get":
+            on_get = int(data.get("on_get", 2))
+            snap = STATE.arm_restart_on_get(on_get)
+            self._send_json(200, {"ok": True, "armed": True,
+                                  "on_get": on_get, "state": snap})
+        elif path == "/control/arm-first-delay":
+            delay_ms = int(data.get("delay_ms", 0))
+            snap = STATE.arm_first_delay(delay_ms)
+            self._send_json(200, {"ok": True, "armed": delay_ms > 0,
+                                  "first_delay_ms": delay_ms, "state": snap})
+        elif path == "/control/arm-refap":
+            if_index = int(data.get("if_index"))
+            on_get = int(data.get("on_get", 2))
+            snap = STATE.arm_refap(if_index, on_get)
+            self._send_json(200, {"ok": True, "armed": True,
+                                  "if_index": if_index, "on_get": on_get, "state": snap})
+        elif path == "/control/arm-omit-lc":
+            if_index = int(data.get("if_index"))
+            snap = STATE.arm_omit_lc(if_index)
+            self._send_json(200, {"ok": True, "armed": True,
+                                  "if_index": if_index, "state": snap})
         elif path == "/control/disarm":
             snap = STATE.disarm()
             self._send_json(200, {"ok": True, "state": snap})

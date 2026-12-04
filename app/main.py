@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -35,6 +36,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from cutover import run_cutover_check
 from snmp_poller import PollError, align_rows, run_inventory
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -65,9 +67,10 @@ app = FastAPI(title="接入交换机端口盘点", version="1.0.0")
 class Store:
     def __init__(self):
         self.lock = threading.RLock()
-        self.run_lock = threading.Lock()  # 同一时刻只允许一轮盘点
+        self.run_lock = threading.Lock()  # 同一时刻只允许一轮盘点/核验（共用 SNMP 链路）
         self.last_good: Optional[dict] = None
         self.last_run: Optional[dict] = None
+        self.last_cutover: Optional[dict] = None
         self.run_seq = 0
         self._load()
 
@@ -97,6 +100,10 @@ class Store:
         with self.lock:
             self.last_run = run
             self.run_seq += 1
+
+    def set_last_cutover(self, run: dict):
+        with self.lock:
+            self.last_cutover = run
 
     def status(self) -> str:
         with self.lock:
@@ -162,6 +169,51 @@ class CapRequest(BaseModel):
     max_response_bytes: int = Field(ge=32, le=65535)
 
 
+class CutoverRunRequest(BaseModel):
+    indices: list[int] = Field(min_length=1, max_length=64)
+    # 割接时刻：epoch 秒（数字）或 ISO/“YYYY-MM-DD HH:MM:SS” 字符串（ naive 按本机时区）
+    cutover_at: Any
+    max_wait_seconds: float = Field(default=8.0, ge=0.0, le=60.0)
+    first_delay_ms: int = Field(default=0, ge=0, le=4000)
+    cap_bytes: Optional[int] = Field(default=None, ge=32, le=65535)
+    # 补查期间让指定端口再次变动（样例武装）
+    refap_if_index: Optional[int] = None
+    refap_on_get: int = Field(default=2, ge=1, le=20)
+    # 补查期间设备重启换表（样例武装：第 N 个核验 GET 触发）
+    restart_on_get: Optional[int] = Field(default=None, ge=1, le=20)
+    # 缺项注入（测试用）：下一个 GET 省略该口 ifLastChange
+    omit_lc_index: Optional[int] = None
+    # 超时丢包注入（测试用）
+    simulate_timeout: bool = False
+    blackhole_seconds: float = Field(default=3.0, ge=0.5, le=30.0)
+
+
+def parse_cutover_epoch(value: Any) -> float:
+    """把页面/脚本传入的割接时刻统一成 epoch 秒（float）。"""
+    if isinstance(value, bool):
+        raise ValueError("割接时刻格式不正确")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            raise ValueError("割接时刻为空")
+        try:
+            return float(s)  # 直接给 epoch 秒
+        except ValueError:
+            pass
+        text = s.replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+            except ValueError as exc:
+                raise ValueError(f"无法解析割接时刻 {value!r}") from exc
+        return dt.timestamp()  # naive datetime 按本机时区解释
+    raise ValueError("割接时刻必须是时间字符串或 epoch 秒")
+
+
 # ---------------------------------------------------------------------------
 # 页面与健康检查
 # ---------------------------------------------------------------------------
@@ -189,6 +241,7 @@ def get_state():
             "status": STORE.status(),
             "inventory": STORE.last_good,
             "last_run": STORE.last_run,
+            "last_cutover": STORE.last_cutover,
             "run_seq": STORE.run_seq,
             "config": {
                 "agent_host": AGENT_HOST,
@@ -357,6 +410,158 @@ def run_inventory_api(req: RunRequest):
 
     finally:
         # 清除本轮的一次性故障注入（重启武装 / 丢包），保证下一轮是干净状态
+        cleanup_agent_faults()
+        STORE.run_lock.release()
+
+
+# ---------------------------------------------------------------------------
+# 割接时刻核验：多端口 ifLastChange 前/后判定 + 补查缩窄 + 异常标记
+# ---------------------------------------------------------------------------
+@app.post("/api/cutover/run")
+def run_cutover_api(req: CutoverRunRequest):
+    if not STORE.run_lock.acquire(blocking=False):
+        return JSONResponse(
+            status_code=409,
+            content={"ok": False, "error": "已有一轮盘点/核验正在执行，请稍候"},
+        )
+
+    run_id = uuid.uuid4().hex[:12]
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    started_mono = time.monotonic()
+    setup_notes = []
+
+    try:
+        try:
+            cutover_epoch = parse_cutover_epoch(req.cutover_at)
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+
+        # 端口去重、保序、范围约束（样例表基线为 1..25）
+        indices = list(dict.fromkeys(int(i) for i in req.indices))
+        bad = [i for i in indices if i < 1 or i > 65535]
+        if bad:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": f"非法 ifIndex：{bad}"},
+            )
+
+        # 1) 回包上限（页面复用盘点卡片的上限输入；脚本可显式传）
+        applied_cap = None
+        if req.cap_bytes is not None:
+            try:
+                cap_resp = control_request(
+                    "POST", "/control/config",
+                    {"max_response_bytes": req.cap_bytes},
+                )
+                applied_cap = cap_resp.get("max_response_bytes", req.cap_bytes)
+                setup_notes.append(f"回包上限已设为 {applied_cap} 字节")
+            except RuntimeError as exc:
+                return JSONResponse(
+                    status_code=502,
+                    content={"ok": False, "error": f"设置回包上限失败，未开始核验：{exc}"},
+                )
+
+        # 2) 首查回包延迟（一次性，仅作用于本轮第一个 GET）
+        if req.first_delay_ms > 0:
+            try:
+                control_request("POST", "/control/arm-first-delay",
+                                 {"delay_ms": req.first_delay_ms})
+                setup_notes.append(f"已武装首查回包延迟 {req.first_delay_ms}ms（仅第一个 GET）")
+            except RuntimeError as exc:
+                return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+
+        # 3) 补查期间单口再变武装
+        if req.refap_if_index is not None:
+            try:
+                control_request("POST", "/control/arm-refap", {
+                    "if_index": int(req.refap_if_index),
+                    "on_get": req.refap_on_get,
+                })
+                setup_notes.append(
+                    f"已武装补查再变：第 {req.refap_on_get} 个核验 GET 到达时 "
+                    f"端口 {req.refap_if_index} 的 ifLastChange 再次更新")
+            except RuntimeError as exc:
+                return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+
+        # 3b) 补查期间重启换表武装
+        if req.restart_on_get is not None:
+            try:
+                control_request("POST", "/control/arm-restart-get",
+                                {"on_get": int(req.restart_on_get)})
+                setup_notes.append(
+                    f"已武装补查重启：第 {req.restart_on_get} 个核验 GET 到达时 "
+                    "样例 snmpEngineBoots+1 并换表")
+            except RuntimeError as exc:
+                return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+
+        # 4) 缺项注入（核验韧性测试）
+        if req.omit_lc_index is not None:
+            try:
+                control_request("POST", "/control/arm-omit-lc",
+                                {"if_index": int(req.omit_lc_index)})
+                setup_notes.append(f"已武装缺项：下一个 GET 省略 ifLastChange.{req.omit_lc_index}")
+            except RuntimeError as exc:
+                return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+
+        # 5) 超时丢包注入
+        if req.simulate_timeout:
+            try:
+                control_request("POST", "/control/fault",
+                                {"mode": "blackhole", "seconds": req.blackhole_seconds})
+                setup_notes.append(
+                    f"已武装超时模拟：样例将在 {req.blackhole_seconds:g}s 内丢弃 SNMP 报文")
+            except RuntimeError as exc:
+                return JSONResponse(status_code=502, content={"ok": False, "error": str(exc)})
+
+        # 6) 端口名取自最近一次成功盘点快照（仅用于展示；不影响 SNMP 核验）
+        with STORE.lock:
+            snapshot = STORE.last_good
+        names = {}
+        if snapshot and isinstance(snapshot.get("rows"), list):
+            names = {r.get("ifIndex"): r.get("ifName")
+                     for r in snapshot["rows"] if r.get("ifName")}
+
+        result = run_cutover_check(
+            host=AGENT_HOST,
+            port=AGENT_SNMP_PORT,
+            community=SNMP_COMMUNITY,
+            timeout=SNMP_TIMEOUT,
+            indices=indices,
+            cutover_epoch=cutover_epoch,
+            max_wait_seconds=req.max_wait_seconds,
+            names=names,
+        )
+
+        finished_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        elapsed_ms = int((time.monotonic() - started_mono) * 1000)
+        run = {
+            "run_id": run_id,
+            "kind": "cutover",
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "elapsed_ms": elapsed_ms,
+            "ok": True,  # 核验流程本身完成；逐口结论在 result.ports 中（含失败/无法判定）
+            "request": {
+                "indices": indices,
+                "cutover_at_epoch": cutover_epoch,
+                "cutover_at_text": time.strftime(
+                    "%Y-%m-%d %H:%M:%S", time.localtime(cutover_epoch)),
+                "max_wait_seconds": req.max_wait_seconds,
+                "first_delay_ms": req.first_delay_ms,
+                "applied_cap": applied_cap,
+                "refap_if_index": req.refap_if_index,
+                "refap_on_get": req.refap_on_get,
+                "restart_on_get": req.restart_on_get,
+                "omit_lc_index": req.omit_lc_index,
+                "simulate_timeout": req.simulate_timeout,
+            },
+            "setup_notes": setup_notes,
+            "result": result.to_dict(),
+        }
+        STORE.set_last_cutover(run)
+        return {"ok": True, "run": run}
+
+    finally:
         cleanup_agent_faults()
         STORE.run_lock.release()
 

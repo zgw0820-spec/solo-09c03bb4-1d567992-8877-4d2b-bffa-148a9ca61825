@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>接入交换机端口盘点 · SNMP GETBULK</title>
+<title>接入交换机端口盘点 · 割接时刻核验 · SNMP</title>
 <style>
   :root {
     --bg: #0f172a;
@@ -14,6 +14,7 @@
     --line: #e2e8f0;
     --brand: #1d4ed8;
     --brand-dark: #1e40af;
+    --teal: #0f766e;
     --ok: #15803d;
     --ok-bg: #dcfce7;
     --bad: #b91c1c;
@@ -35,7 +36,7 @@
     font-size: 14px;
     line-height: 1.55;
   }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 20px 60px; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 22px 20px 60px; }
   header.top {
     display: flex; align-items: flex-start; justify-content: space-between;
     gap: 16px; flex-wrap: wrap; margin-bottom: 18px;
@@ -52,7 +53,7 @@
   .pill.online .dot { background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
   .pill.offline .dot { background: #ef4444; box-shadow: 0 0 0 3px rgba(239,68,68,.18); }
 
-  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  .grid { display: grid; grid-template-columns: 360px 1fr; gap: 18px; align-items: start; }
   @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
 
   .card {
@@ -60,19 +61,23 @@
     border-radius: var(--radius); box-shadow: var(--shadow);
     padding: 18px; margin-bottom: 18px;
   }
-  .card h2 { font-size: 15.5px; margin: 0 0 14px; display: flex; align-items: center; gap: 8px; }
+  .card h2 { font-size: 15.5px; margin: 0 0 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .card h2 .num {
     width: 22px; height: 22px; border-radius: 7px; background: var(--brand);
     color: #fff; font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center;
   }
+  .card h2 .num.teal { background: var(--teal); }
   label.field { display: block; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
   .hint { color: var(--muted); font-size: 12px; font-weight: 400; margin-top: 5px; }
   .cap-row { display: flex; gap: 8px; }
-  input[type="number"] {
+  input[type="number"], input[type="datetime-local"], select {
     flex: 1; min-width: 0; padding: 9px 10px; border: 1px solid #cbd5e1;
-    border-radius: 8px; font-size: 14px; font-family: inherit;
+    border-radius: 8px; font-size: 14px; font-family: inherit; background: #fff; color: var(--ink);
   }
-  input[type="number"]:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(29,78,216,.15); }
+  select { flex: 1 1 auto; width: 100%; }
+  input[type="number"]:focus, input[type="datetime-local"]:focus, select:focus {
+    outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(29,78,216,.15);
+  }
   button {
     font-family: inherit; cursor: pointer; border-radius: 8px; font-size: 13.5px;
     font-weight: 600; border: 1px solid transparent; padding: 9px 14px;
@@ -88,7 +93,12 @@
     box-shadow: 0 6px 16px rgba(29,78,216,.32);
   }
   .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, #1d4ed8, #1e40af); }
-  .btn-small { padding: 7px 11px; font-size: 12.5px; }
+  .btn-cutover {
+    background: linear-gradient(180deg, #14b8a6, #0f766e);
+    box-shadow: 0 6px 16px rgba(15,118,110,.32);
+  }
+  .btn-cutover:hover:not(:disabled) { background: linear-gradient(180deg, #0f766e, #115e59); }
+  .btn-small { padding: 7px 11px; font-size: 12.5px; white-space: nowrap; }
   .faults { margin-top: 16px; border-top: 1px dashed var(--line); padding-top: 14px; }
   .check {
     display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
@@ -99,6 +109,7 @@
   .check .t { font-weight: 600; font-size: 13.5px; }
   .check .d { color: var(--muted); font-size: 12px; }
   .check.armed { border-color: #f59e0b; background: var(--warn-bg); }
+  .check.armed-teal { border-color: #14b8a6; background: #ccfbf1; }
 
   .banner { border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 13.5px; border: 1px solid transparent; }
   .banner.success { background: var(--ok-bg); border-color: #86efac; color: #14532d; }
@@ -109,11 +120,16 @@
   .banner code { background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
 
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 6px; }
-  @media (max-width: 720px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .stats.stats-5 { grid-template-columns: repeat(5, 1fr); }
+  @media (max-width: 720px) { .stats, .stats.stats-5 { grid-template-columns: repeat(2, 1fr); } }
   .stat { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
   .stat .k { font-size: 12px; color: var(--muted); font-weight: 600; }
   .stat .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .stat .v.accent { color: var(--brand); }
+  .stat .v.teal { color: var(--teal); }
+  .stat .v.green { color: var(--ok); }
+  .stat .v.red { color: var(--bad); }
+  .stat .v.amber { color: var(--warn); }
   .stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
 
   .col-breakdown { margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -132,7 +148,7 @@
   .count-line { color: var(--muted); font-size: 12.5px; }
   .table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
   table.inv { width: 100%; border-collapse: collapse; min-width: 640px; }
-  table.inv th, table.inv td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  table.inv th, table.inv td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); font-size: 13.5px; vertical-align: top; }
   table.inv th { background: var(--panel-2); color: #334155; font-size: 12.5px; letter-spacing: .3px; position: sticky; top: 0; }
   table.inv tr:last-child td { border-bottom: none; }
   table.inv tr.abnormal { background: #fffbeb; }
@@ -140,13 +156,29 @@
   table.inv tr.abnormal:hover { background: #fef3c7; }
   td.oid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #475569; width: 90px; }
   td.name { font-weight: 600; }
-  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  th.sel-cell, td.sel-cell { width: 40px; text-align: center; }
+  input.row-check, #selAllInv { width: 16px; height: 16px; accent-color: var(--teal); cursor: pointer; vertical-align: middle; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
   .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .badge.up { background: var(--ok-bg); color: var(--ok); }
   .badge.down { background: var(--bad-bg); color: var(--bad); }
   .badge.testing { background: var(--warn-bg); color: var(--warn); }
   .badge.unknown { background: var(--unk-bg); color: var(--unk); }
   .badge.missing-name { background: var(--unk-bg); color: var(--unk); }
+  .badge.before { background: var(--ok-bg); color: var(--ok); }
+  .badge.after { background: var(--info-bg); color: #1d4ed8; }
+  .badge.undetermined { background: var(--warn-bg); color: var(--warn); }
+  .badge.unverifiable { background: var(--bad-bg); color: var(--bad); }
+  .badge.norecord { background: var(--unk-bg); color: var(--unk); }
+  .badge.failed { background: #f1f5f9; color: var(--bad); border: 1px solid #fca5a5; }
+  tr.cut-unverifiable { background: #fef2f2; }
+  tr.cut-unverifiable:hover { background: #fee2e2; }
+  tr.cut-undetermined { background: #fffbeb; }
+  .range-box { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #334155; line-height: 1.5; white-space: nowrap; }
+  .range-box .r-arrow { color: var(--muted); font-size: 10px; line-height: 1; }
+  .range-box .range-w { color: var(--muted); font-family: inherit; font-size: 11px; }
+  .range-box .range-t { color: var(--brand); font-family: inherit; font-size: 11px; margin-top: 2px; }
+  .det-code { margin-top: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: rgba(185,28,28,.07); border: 1px solid #fecaca; color: #7f1d1d; border-radius: 6px; padding: 4px 7px; word-break: break-all; }
   .empty { text-align: center; padding: 46px 20px; color: var(--muted); }
   .empty .big { font-size: 34px; margin-bottom: 8px; }
   .meta-line { font-size: 12px; color: var(--muted); margin-top: 10px; word-break: break-all; }
@@ -162,10 +194,10 @@
 <div class="wrap">
   <header class="top">
     <div>
-      <h1>接入交换机端口盘点
+      <h1>接入交换机端口盘点 · 割接时刻核验
         <span id="snapshotTag" class="hidden"></span>
       </h1>
-      <div class="subtitle">FastAPI + PySNMP SNMPv2c GETBULK · 按 ifIndex 对齐 ifName / ifOperStatus · tooBig 自动缩尺续读</div>
+      <div class="subtitle">FastAPI + PySNMP SNMPv2c · 盘点 GETBULK 对齐 ifName/ifOperStatus · 割接核验同包读 boots+sysUpTime+ifLastChange 推算变化时间范围</div>
     </div>
     <div id="agentPill" class="pill offline"><span class="dot"></span><span id="agentPillText">样例交换机：检测中…</span></div>
   </header>
@@ -181,7 +213,7 @@
           <input id="capInput" type="number" min="32" max="65535" step="10" value="1400">
           <button class="btn-ghost btn-small" id="applyCapBtn" type="button">应用上限</button>
         </div>
-        <div class="hint" id="capHint">代理当前上限：—。调小（如 120~220）可强制触发 tooBig 缩尺与断点续读；设到 50 左右可验证“最小请求仍 tooBig”。</div>
+        <div class="hint" id="capHint">代理当前上限：—。调小（如 120~220）可强制触发 tooBig 缩尺与断点续读；割接核验在多口打包受限时会自动降级为单口 GET。</div>
 
         <div class="faults">
           <label class="check" id="restartCheckWrap">
@@ -202,25 +234,63 @@
 
         <button class="btn-primary" id="runBtn" type="button">开始盘点</button>
         <div class="hint" style="text-align:center;margin-top:8px">
-          本轮请求数、tooBig 次数与各列续读过程会在右侧“本轮结果”中展示。
+          本轮请求数、tooBig 次数与各列续读过程会在右侧“本轮盘点结果”中展示。
         </div>
       </section>
 
+      <section class="card" id="cutoverCard">
+        <h2><span class="num teal">2</span>割接时刻核验 <span class="hint" style="margin:0;font-weight:400">ifLastChange 前/后判定</span></h2>
+
+        <label class="field" for="cutTimeInput">割接时刻（本机时区）</label>
+        <div class="cap-row">
+          <input id="cutTimeInput" type="datetime-local" step="1">
+          <button class="btn-ghost btn-small" id="fillCutTimeBtn" type="button">填入样例时刻</button>
+        </div>
+        <div class="hint" id="cutTimeHint">在下方端口表第一列勾选多个端口。每个 GET 同包读取 snmpEngineBoots、sysUpTime 与本包端口的 ifLastChange，按发包/收包时刻推算变化时间范围；整个范围在割接时刻一侧才判前后，跨过时刻自动补查。</div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+          <div>
+            <label class="field" for="cutWaitInput">最长等待（秒）</label>
+            <input id="cutWaitInput" type="number" min="0" max="60" step="1" value="8">
+          </div>
+          <div>
+            <label class="field" for="cutDelayInput">首查回包延迟（ms）</label>
+            <input id="cutDelayInput" type="number" min="0" max="4000" step="100" value="0">
+          </div>
+        </div>
+        <div class="hint">首查延迟为一次性注入，只拖慢本轮第一个 GET，把首查区间拉宽到跨过割接时刻以触发补查；补查报文保持正常延迟，多次同事件读数取交集缩窄范围。</div>
+
+        <label class="check" id="refapCheckWrap" style="margin-top:12px">
+          <input type="checkbox" id="refapChk">
+          <span>
+            <span class="t">补查时让一个端口再次变动</span>
+            <div class="d">武装样例：第 2 个核验 GET 到达时，指定端口 ifLastChange 刷新并翻转链路状态；引擎检出后把该口的原事件标为「无法核实」，其余口结论保留。</div>
+          </span>
+        </label>
+        <div class="cap-row">
+          <select id="refapPortSelect" aria-label="再次变动的端口"></select>
+        </div>
+
+        <div class="hint" id="cutSelCount" style="margin-top:10px">已选 0 个端口</div>
+        <button class="btn-primary btn-cutover" id="cutRunBtn" type="button">开始割接核验</button>
+        <div class="hint" style="text-align:center;margin-top:8px">逐口结论、时间范围与本次 GET 次数见右下方「割接核验结果」。</div>
+      </section>
+
       <section class="card">
-        <h2><span class="num">2</span>样例代理</h2>
+        <h2><span class="num">3</span>样例代理</h2>
         <div id="agentInfo" style="font-size:12.5px;color:#334155;line-height:1.9">加载中…</div>
         <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn-ghost btn-small" id="resetAgentBtn" type="button">恢复样例基线（复位）</button>
           <button class="btn-ghost btn-small" id="refreshAgentBtn" type="button">刷新代理状态</button>
         </div>
-        <div class="hint">复位会把 boots 恢复为 1、端口表恢复基线、上限恢复 1400，并清除故障武装。</div>
+        <div class="hint">复位会把 boots 恢复为 1、端口表与割接时间线恢复基线、上限恢复 1400，并清除故障与注入武装。</div>
       </section>
     </div>
 
     <!-- 右：结果 + 表格 -->
     <div>
       <section class="card">
-        <h2><span class="num">3</span>本轮结果</h2>
+        <h2><span class="num">4</span>本轮盘点结果</h2>
         <div id="runBanner" class="banner info hidden"></div>
         <div id="runStats" class="hidden">
           <div class="stats">
@@ -236,7 +306,7 @@
       </section>
 
       <section class="card">
-        <h2><span class="num">4</span>端口盘点（按 ifIndex 对齐）</h2>
+        <h2><span class="num">5</span>端口盘点（按 ifIndex 对齐 · 勾选用于割接核验）</h2>
         <div class="table-toolbar">
           <div class="filters">
             <button type="button" class="active" data-filter="all">全部</button>
@@ -248,21 +318,49 @@
         <div class="table-scroll">
           <table class="inv">
             <thead>
-              <tr><th>ifIndex</th><th>端口名 ifName</th><th>链路状态 ifOperStatus</th><th>备注</th></tr>
+              <tr>
+                <th class="sel-cell"><input type="checkbox" id="selAllInv" title="全选/取消全部端口"></th>
+                <th>ifIndex</th><th>端口名 ifName</th><th>链路状态 ifOperStatus</th><th>备注</th>
+              </tr>
             </thead>
             <tbody id="tbody">
-              <tr><td colspan="4"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单</div></td></tr>
+              <tr><td colspan="5"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单，第一列可勾选割接核验端口</div></td></tr>
             </tbody>
           </table>
         </div>
         <div class="meta-line" id="inventoryMeta"></div>
       </section>
+
+      <section class="card" id="cutResultCard">
+        <h2><span class="num teal">6</span>割接核验结果</h2>
+        <div id="cutBanner" class="banner info hidden"></div>
+        <div id="cutStats" class="hidden">
+          <div class="stats stats-5">
+            <div class="stat"><div class="k">本次 GET 次数</div><div class="v teal" id="cutStGet">–</div><div class="sub" id="cutStGetSub">含 tooBig 批次与单口降级</div></div>
+            <div class="stat"><div class="k">割接前</div><div class="v green" id="cutStBefore">–</div><div class="sub">整个范围早于 T</div></div>
+            <div class="stat"><div class="k">割接后</div><div class="v" style="color:#1d4ed8" id="cutStAfter">–</div><div class="sub">整个范围晚于 T</div></div>
+            <div class="stat"><div class="k">无法核实</div><div class="v red" id="cutStUnverif">–</div><div class="sub">补查见重启/端口再变</div></div>
+            <div class="stat"><div class="k">未判定/无记录/失败</div><div class="v amber" id="cutStOther">–</div><div class="sub">超时未定 · 无记录 · 查询失败</div></div>
+          </div>
+        </div>
+        <div class="table-scroll" style="margin-top:12px">
+          <table class="inv" id="cutTable" style="min-width:900px">
+            <thead>
+              <tr><th>端口</th><th>结论</th><th>最近变化时间范围（合用后）</th><th>读数/包数</th><th>原因与说明</th></tr>
+            </thead>
+            <tbody id="cutTbody">
+              <tr><td colspan="5"><div class="empty"><div class="big">🕒</div>尚未执行割接核验<br>在上方端口表勾选多个端口，填写割接时刻与最长等待时间后点击「开始割接核验」</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="meta-line" id="cutMeta"></div>
+      </section>
     </div>
   </div>
 
   <footer>
-    架构：浏览器 → FastAPI（<code>/api/inventory/run</code>）→ PySNMP SNMPv2c GETBULK → 本地样例交换机（UDP 161）<br>
-    两列读完且 snmpEngineBoots 不变才更新盘点；失败时保留上次快照并标记过时。Docker Compose 一键启动网页与样例。
+    架构：浏览器 → FastAPI（<code>/api/inventory/run</code> 盘点 · <code>/api/cutover/run</code> 割接核验）→ PySNMP SNMPv2c → 本地样例交换机（UDP 161）<br>
+    割接核验：同包读 boots+sysUpTime+ifLastChange，发包/收包时刻推算区间，跨 T 补查、同启动且 ifLastChange 不变才合用缩窄；重启或再变标无法核实，无记录不判前后，单口降级与逐口隔离。Docker Compose 一键启动网页与样例。
   </footer>
 </div>
 
@@ -272,6 +370,9 @@ const $ = (id) => document.getElementById(id);
 let currentFilter = "all";
 let lastState = null;
 let running = false;
+let cutRunning = false;
+const cutSel = new Set();
+let lastCutRun = null;
 
 function esc(s) {
   if (s === null || s === undefined) return "";
@@ -290,6 +391,26 @@ async function api(path, options) {
   return data;
 }
 
+function pad2(n) { return String(n).padStart(2, "0"); }
+function fmtEpochMs(sec) {
+  if (sec === null || sec === undefined) return "—";
+  const d = new Date(sec * 1000);
+  const ms = Math.floor((sec - Math.floor(sec)) * 1000);
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+    " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()) +
+    "." + String(ms).padStart(3, "0");
+}
+function toDatetimeLocal(epochSec) {
+  const d = new Date(epochSec * 1000);
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+    "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+}
+function defaultCutTime() {
+  const d = new Date();
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) +
+    "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+}
+
 function renderAgent(agent) {
   const pill = $("agentPill");
   if (!agent) {
@@ -306,15 +427,28 @@ function renderAgent(agent) {
   }
   $("capHint").textContent = "代理当前上限：" + agent.max_response_bytes +
     " 字节｜累计 SNMP 请求 " + agent.snmp_requests_total +
-    "（GETBULK " + agent.bulk_requests_total + "）｜tooBig 已发 " +
-    agent.toobig_sent_total + "｜重启次数 " + agent.restart_count +
+    "（GETBULK " + agent.bulk_requests_total + " / GET " + agent.get_requests_total +
+    "）｜tooBig 已发 " + agent.toobig_sent_total +
+    "｜重启次数 " + agent.restart_count +
     (agent.fault_active ? "｜⚠ 丢包故障生效中（剩 " + agent.fault_remaining_seconds + "s）" : "");
   const ev = (agent.recent_events || []).slice(-5).reverse().map(e =>
     '<div>· ' + esc(e.message) + '</div>').join("");
+  const armLines = [];
+  if (agent.first_delay_armed) armLines.push("首查延迟武装：<b>" + agent.first_delay_ms + "ms</b>（下一个 GET 生效）");
+  if (agent.refap_armed) armLines.push("再变武装：端口 <b>" + agent.refap_if_index + "</b>，第 " +
+    agent.refap_on_get + " 个 GET 触发（已计 " + agent.gets_since_arm + "）");
+  if (agent.restart_get_armed) armLines.push("GET 重启武装：第 " + agent.trigger_on_get + " 个 GET 触发（已计 " +
+    agent.gets_since_restart_arm + "）");
+  if (agent.refap_fired) {
+    const f = agent.refap_fired;
+    armLines.push('<span style="color:#b91c1c">最近再变注入：端口 ' + f.if_index +
+      " ifLastChange " + f.old_last_change_cs + " → " + f.new_last_change_cs + "</span>");
+  }
   $("agentInfo").innerHTML =
     '<div>snmpEngineBoots：<b>' + agent.boots + '</b>　端口表规模：<b>' + agent.table_ports + '</b> 行</div>' +
-    '<div>重启武装：' + (agent.restart_armed ? '已武装（第 ' + agent.trigger_on_bulk + ' 个 GETBULK 触发，已计数 ' + agent.bulks_since_arm + '）' : '未武装') + '</div>' +
-    '<div>最近事件：</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto">' + (ev || '<div>（无）</div>') + '</div>';
+    '<div>重启武装(GETBULK)：' + (agent.restart_armed ? '已武装（第 ' + agent.trigger_on_bulk + ' 个 GETBULK 触发，已计数 ' + agent.bulks_since_arm + '）' : '未武装') + '</div>' +
+    (armLines.length ? '<div style="margin-top:4px">' + armLines.map(l => "<div>" + l + "</div>").join("") + "</div>" : "") +
+    '<div style="margin-top:4px">最近事件：</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto">' + (ev || '<div>（无）</div>') + '</div>';
 }
 
 function statusBadge(row) {
@@ -340,14 +474,45 @@ function rowMatches(row, filter) {
   return true;
 }
 
+function populateRefapSelect(inv) {
+  const sel = $("refapPortSelect");
+  const rows = (inv && inv.rows) || [];
+  const sig = rows.map(r => r.ifIndex + ":" + (r.ifName || "")).join("|");
+  if (sel.dataset.sig === sig) return;
+  const prev = sel.value;
+  sel.innerHTML = rows.map(r =>
+    '<option value="' + r.ifIndex + '">' + r.ifIndex + " · " + esc(r.ifName || "（ifName 未知）") + "</option>").join("");
+  sel.dataset.sig = sig;
+  if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+  else if (Array.from(sel.options).some(o => o.value === "13")) sel.value = "13";
+  else if (sel.options.length) sel.selectedIndex = 0;
+}
+
+function updateCutSelCount() {
+  $("cutSelCount").textContent = "已选 " + cutSel.size + " 个端口" +
+    (cutSel.size ? "：" + [...cutSel].sort((a, b) => a - b).join(", ") : "（在下方端口表第一列勾选）");
+  const all = lastState && lastState.inventory ? lastState.inventory.rows || [] : [];
+  const box = $("selAllInv");
+  if (all.length) {
+    const nSel = all.filter(r => cutSel.has(r.ifIndex)).length;
+    box.checked = nSel === all.length;
+    box.indeterminate = nSel > 0 && nSel < all.length;
+  } else {
+    box.checked = false;
+    box.indeterminate = false;
+  }
+}
+
 function renderInventory(state) {
   const inv = state.inventory;
   const tag = $("snapshotTag");
   if (!inv) {
     tag.className = "hidden";
-    $("tbody").innerHTML = '<tr><td colspan="4"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单</div></td></tr>';
+    $("tbody").innerHTML = '<tr><td colspan="5"><div class="empty"><div class="big">🔌</div>还没有盘点数据<br>执行一次成功盘点后，这里会显示对齐后的端口清单，第一列可勾选割接核验端口</div></td></tr>';
     $("countLine").textContent = "暂无数据";
     $("inventoryMeta").textContent = "";
+    populateRefapSelect(null);
+    updateCutSelCount();
     return;
   }
   const stale = state.status === "stale";
@@ -358,7 +523,7 @@ function renderInventory(state) {
   const total = inv.rows.length;
   const abnormal = inv.rows.filter(r => r.name_missing || r.status_missing || r.ifOperStatus !== 1).length;
   $("countLine").innerHTML = "共 <b>" + total + "</b> 个 ifIndex · 异常/缺项 <b style='color:#b45309'>" + abnormal +
-    "</b> · 当前筛选显示 " + rows.length + " 行";
+    "</b> · 当前筛选显示 " + rows.length + " 行 · 割接已选 <b style='color:#0f766e'>" + cutSel.size + "</b>";
 
   $("tbody").innerHTML = rows.length ? rows.map(r => {
     const abnormalRow = (r.name_missing || r.status_missing || r.ifOperStatus === 2 || r.ifOperStatus === 3) ? " class=\"abnormal\"" : "";
@@ -366,9 +531,12 @@ function renderInventory(state) {
     if (r.name_missing) notes.push("ifName 缺项");
     if (r.status_missing) notes.push("ifOperStatus 缺项");
     if (r.ifOperStatus === 2) notes.push("链路断开");
-    return "<tr" + abnormalRow + "><td class='oid'>" + r.ifIndex + "</td><td class='name'>" + nameCell(r) +
+    const checked = cutSel.has(r.ifIndex) ? " checked" : "";
+    return "<tr" + abnormalRow + ">" +
+      "<td class='sel-cell'><input type='checkbox' class='row-check' data-idx='" + r.ifIndex + "'" + checked + " aria-label='选择 ifIndex " + r.ifIndex + " 用于割接核验'></td>" +
+      "<td class='oid'>" + r.ifIndex + "</td><td class='name'>" + nameCell(r) +
       "</td><td>" + statusBadge(r) + "</td><td style='color:#64748b;font-size:12.5px'>" + esc(notes.join("；") || "—") + "</td></tr>";
-  }).join("") : '<tr><td colspan="4"><div class="empty">当前筛选下没有端口</div></td></tr>';
+  }).join("") : '<tr><td colspan="5"><div class="empty">当前筛选下没有端口</div></td></tr>';
 
   $("inventoryMeta").innerHTML =
     "快照时间：" + esc(inv.captured_at) + "　·　来源：" + esc(inv.source || "") +
@@ -376,6 +544,9 @@ function renderInventory(state) {
     "　·　该轮请求数：" + esc(inv.request_count) +
     (inv.applied_cap ? "　·　回包上限：" + esc(inv.applied_cap) + "B" : "") +
     "　·　快照文件：" + esc(state.config && state.config.snapshot_file || "");
+
+  populateRefapSelect(inv);
+  updateCutSelCount();
 }
 
 function renderRun(run, status) {
@@ -442,6 +613,112 @@ function renderRun(run, status) {
     (run.finished_at || "–") + (run.applied_cap ? "　本轮应用回包上限 " + run.applied_cap + "B" : "");
 }
 
+const CUT_BADGE = {
+  before: ["before", "割接前"],
+  after: ["after", "割接后"],
+  undetermined: ["undetermined", "无法判定"],
+  unverifiable: ["unverifiable", "无法核实"],
+  no_record: ["norecord", "无变化记录"],
+  query_failed: ["failed", "查询失败"],
+  straddle: ["undetermined", "补查中…"],
+  pending: ["unknown", "待查询"],
+};
+
+function cutRangeCell(p) {
+  if (p.range_lo !== null && p.range_lo !== undefined && p.range_hi !== null && p.range_hi !== undefined) {
+    const w = Math.max(0, Math.round((p.range_hi - p.range_lo) * 1000));
+    return '<div class="range-box">' +
+      "<div>" + fmtEpochMs(p.range_lo) + "</div>" +
+      '<div class="r-arrow">▲ 变化时刻范围（发包/收包推算）</div>' +
+      "<div>" + fmtEpochMs(p.range_hi) + "</div>" +
+      '<div class="range-w">合用区间宽 ' + w + " ms · " + p.reading_count + " 次同事件读数交集</div>" +
+      '<div class="range-t">割接时刻 T：' + fmtEpochMs(p.cutover_epoch) + "</div>" +
+      "</div>";
+  }
+  if (p.status === "no_record") {
+    return '<span class="hint">ifLastChange = 0<br>无变化记录，不判前后</span>';
+  }
+  return '<span class="hint">—</span>';
+}
+
+function cutReasonCell(p) {
+  let html = esc(p.reason || "—");
+  const cd = p.change_detected;
+  if (cd) {
+    if (cd.kind === "port_reflap") {
+      html += '<div class="det-code">检出端口再变：ifLastChange ' + cd.baseline_lc_cs +
+        " → " + cd.observed_lc_cs + " cs（GET seq=" + cd.at_seq + "，boots=" + cd.baseline_boots + " 未变）</div>";
+    } else if (cd.kind === "reboot") {
+      html += '<div class="det-code">检出重启：snmpEngineBoots ' + cd.baseline_boots +
+        " → " + cd.observed_boots + "（GET seq=" + cd.at_seq + "）</div>";
+    }
+  }
+  if (p.warnings && p.warnings.length) {
+    html += '<div class="hint" style="margin-top:4px">⚠ ' + p.warnings.map(esc).join("；") + "</div>";
+  }
+  return html;
+}
+
+function renderCutover(run) {
+  const tbody = $("cutTbody");
+  const stats = $("cutStats");
+  const banner = $("cutBanner");
+  if (!run || !run.result) {
+    stats.classList.add("hidden");
+    banner.className = "banner info hidden";
+    tbody.innerHTML = '<tr><td colspan="5"><div class="empty"><div class="big">🕒</div>尚未执行割接核验<br>在上方端口表勾选多个端口，填写割接时刻与最长等待时间后点击「开始割接核验」</div></td></tr>';
+    $("cutMeta").textContent = "";
+    return;
+  }
+  const res = run.result;
+  const ports = res.ports || [];
+  const c = res.counts || {};
+  stats.classList.remove("hidden");
+  $("cutStGet").textContent = res.get_count;
+  $("cutStGetSub").textContent = "补查 " + res.supplement_rounds + " 轮 · 降级 " + res.fallback_groups + " 组";
+  $("cutStBefore").textContent = c.before || 0;
+  $("cutStAfter").textContent = c.after || 0;
+  $("cutStUnverif").textContent = c.unverifiable || 0;
+  $("cutStOther").textContent = (c.undetermined || 0) + (c.no_record || 0) + (c.query_failed || 0);
+
+  const bad = (c.unverifiable || 0) + (c.query_failed || 0);
+  const warn = (c.undetermined || 0) + (res.deadline_exceeded ? 1 : 0);
+  let cls = "success", title = "✅ 割接核验完成";
+  if (bad > 0) { cls = "error"; title = "⚠️ 割接核验完成（部分口无法核实/失败）"; }
+  else if (warn > 0) { cls = "stale"; title = "⏳ 割接核验完成（部分口到时仍无法判定）"; }
+  banner.className = "banner " + cls;
+  const req = run.request || {};
+  let notes = "共核验 <b>" + ports.length + "</b> 个端口｜本次 GET <b>" + res.get_count +
+    "</b> 次｜补查 " + res.supplement_rounds + " 轮｜耗时 " + run.elapsed_ms + " ms";
+  if (res.toobig_count) notes += "｜tooBig " + res.toobig_count + " 次（多口批次已降级单口）";
+  if (res.missing_item_count) notes += "｜缺项 " + res.missing_item_count + " 处（已重试/隔离）";
+  if (res.deadline_exceeded) notes += "｜<b>已达最长等待 " + (req.max_wait_seconds ?? "") + "s</b>";
+  banner.innerHTML = "<b>" + title + "</b>" + notes +
+    (run.setup_notes && run.setup_notes.length ? "<br>" + run.setup_notes.map(esc).join("<br>") : "");
+
+  tbody.innerHTML = ports.map(p => {
+    const [bcls, blabel] = CUT_BADGE[p.status] || ["unknown", p.status];
+    const rowCls = p.status === "unverifiable" ? " class=\"cut-unverifiable\""
+      : (p.status === "undetermined" ? " class=\"cut-undetermined\"" : "");
+    return "<tr" + rowCls + ">" +
+      "<td><b>" + p.if_index + "</b><div class='hint'>" + esc(p.if_name || "（ifName 未知）") + "</div></td>" +
+      "<td><span class='badge " + bcls + "'>" + blabel + "</span></td>" +
+      "<td>" + cutRangeCell(p) + "</td>" +
+      "<td style='font-variant-numeric:tabular-nums;white-space:nowrap'>" +
+        p.reading_count + " 次读数<br><span class='hint'>" + p.packet_count + " 个 GET 包</span></td>" +
+      "<td style='min-width:260px'>" + cutReasonCell(p) + "</td>" +
+      "</tr>";
+  }).join("");
+
+  $("cutMeta").innerHTML = "run_id=" + esc(run.run_id) + "　开始 " + esc(run.started_at) + "　结束 " +
+    esc(run.finished_at || "–") + "　·　割接时刻 " + esc(req.cutover_at_text || fmtEpochMs(res.cutover_epoch)) +
+    "　·　最长等待 " + esc(req.max_wait_seconds ?? "–") + "s" +
+    (req.first_delay_ms ? "　·　首查延迟 " + esc(req.first_delay_ms) + "ms" : "") +
+    (req.applied_cap ? "　·　回包上限 " + esc(req.applied_cap) + "B" : "") +
+    (req.refap_if_index ? "　·　再变注入端口 " + esc(req.refap_if_index) : "") +
+    (req.restart_on_get ? "　·　重启注入第 " + esc(req.restart_on_get) + " GET" : "");
+}
+
 async function refreshState() {
   try {
     const state = await api("/api/state");
@@ -449,6 +726,10 @@ async function refreshState() {
     renderAgent(state.agent);
     renderInventory(state);
     if (state.last_run) renderRun(state.last_run, state.status);
+    if (state.last_cutover && !cutRunning) {
+      lastCutRun = state.last_cutover;
+      renderCutover(state.last_cutover);
+    }
     return state;
   } catch (e) {
     renderAgent(null);
@@ -513,15 +794,107 @@ async function runInventory() {
   }
 }
 
+async function fillCutTime() {
+  try {
+    let agent = lastState && lastState.agent;
+    if (!agent || !agent.cutover) {
+      const r = await api("/api/agent/state");
+      agent = r.state;
+    }
+    if (!agent || !agent.cutover) throw new Error("代理状态不可用");
+    const cut = agent.cutover;
+    const delayInput = $("cutDelayInput");
+    let delay = parseInt(delayInput.value, 10) || 0;
+    const refapOn = $("refapChk").checked;
+    if (refapOn && delay < 800) { delayInput.value = 1200; delay = 1200; }
+    let epoch = cut.suggested_cutover_epoch;
+    let msg = "已填入样例时间线建议割接时刻（前组 1..12 与后组 13..23 之间，首查即可判前后）。";
+    let targetIdx = null;
+    if (refapOn) targetIdx = parseInt($("refapPortSelect").value, 10);
+    else if (delay > 0) targetIdx = [...cutSel].sort((a, b) => a - b)[0] || 13;
+    if (targetIdx !== null && Number.isInteger(targetIdx) && delay > 0) {
+      const pp = cut.ports[String(targetIdx)];
+      if (pp && pp.last_change_epoch) {
+        // 首查延迟在代理采样 sysUpTime 前等待，首查区间约为 [变化时刻-延迟, 变化时刻]，
+        // 取 T = 变化时刻 - 延迟/2 可稳妥落在首查区间内，从而触发补查。
+        epoch = pp.last_change_epoch - delay / 1000 / 2;
+        msg = "已按端口 " + targetIdx + " 的最近变化时刻减去首查延迟 " + delay +
+          "ms 的一半填入割接时刻，保证首查区间跨过 T 并触发补查。";
+      }
+    }
+    $("cutTimeInput").value = toDatetimeLocal(epoch);
+    $("cutTimeHint").textContent = msg + "（输入框为秒精度；核验接口接受毫秒级时刻。）";
+  } catch (e) {
+    alert("填入样例时刻失败：" + e.message);
+  }
+}
+
+async function runCutover() {
+  if (cutRunning) return;
+  const indices = [...cutSel].sort((a, b) => a - b);
+  if (!indices.length) {
+    alert("请先在「端口盘点」表第一列勾选至少一个端口");
+    return;
+  }
+  const tval = $("cutTimeInput").value;
+  if (!tval) {
+    alert("请填写割接时刻（可点击「填入样例时刻」自动填充）");
+    return;
+  }
+  const cap = parseInt($("capInput").value, 10);
+  const payload = {
+    indices: indices,
+    cutover_at: tval,
+    max_wait_seconds: Math.max(0, Number($("cutWaitInput").value) || 0),
+    first_delay_ms: Math.max(0, parseInt($("cutDelayInput").value, 10) || 0),
+    cap_bytes: Number.isInteger(cap) ? cap : null,
+    refap_if_index: $("refapChk").checked ? parseInt($("refapPortSelect").value, 10) : null,
+    refap_on_get: 2,
+  };
+  cutRunning = true;
+  const btn = $("cutRunBtn");
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span>割接核验进行中…（首查 / 补查 / 等待最长 ' +
+    payload.max_wait_seconds + 's）';
+  try {
+    const r = await api("/api/cutover/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!r || r.ok === false) throw new Error((r && r.error) || "核验请求失败");
+    lastCutRun = r.run;
+    renderCutover(r.run);
+    await refreshState();
+    // 一次性再变勾选：跑完复位，方便连续试验
+    $("refapChk").checked = false;
+    $("refapCheckWrap").classList.remove("armed-teal");
+  } catch (e) {
+    const banner = $("cutBanner");
+    banner.className = "banner error";
+    banner.innerHTML = "<b>❌ 割接核验请求失败</b>" + esc(e.message);
+    banner.classList.remove("hidden");
+  } finally {
+    cutRunning = false;
+    btn.disabled = false;
+    btn.textContent = "开始割接核验";
+  }
+}
+
+// ---- 事件绑定 ----
 $("runBtn").addEventListener("click", runInventory);
 $("applyCapBtn").addEventListener("click", applyCap);
+$("cutRunBtn").addEventListener("click", runCutover);
+$("fillCutTimeBtn").addEventListener("click", fillCutTime);
+
 $("resetAgentBtn").addEventListener("click", async () => {
-  if (!confirm("确定把样例交换机复位为基线状态（boots=1、原端口表、上限 1400）？")) return;
+  if (!confirm("确定把样例交换机复位为基线状态（boots=1、原端口表与割接时间线、上限 1400）？")) return;
   $("resetAgentBtn").disabled = true;
   try {
     await api("/api/agent/reset", { method: "POST" });
     $("simRestart").checked = false;
     $("simTimeout").checked = false;
+    $("restartCheckWrap").classList.remove("armed");
+    $("timeoutCheckWrap").classList.remove("armed");
     await refreshState();
   } catch (e) { alert("复位失败：" + e.message); }
   finally { $("resetAgentBtn").disabled = false; }
@@ -536,10 +909,41 @@ document.querySelectorAll(".filters button").forEach(b => {
     if (lastState) renderInventory(lastState);
   });
 });
+
+// 端口表勾选（事件委托，表格每 5s 重渲染也不丢绑定）
+$("tbody").addEventListener("change", (e) => {
+  const box = e.target;
+  if (box.classList && box.classList.contains("row-check")) {
+    const idx = Number(box.dataset.idx);
+    if (box.checked) cutSel.add(idx); else cutSel.delete(idx);
+    updateCutSelCount();
+    if (lastState) {
+      const inv = lastState.inventory;
+      const nSel = inv && inv.rows ? inv.rows.filter(r => cutSel.has(r.ifIndex)).length : 0;
+      $("countLine").innerHTML = $("countLine").innerHTML.replace(
+        /割接已选 <b[^>]*>\d+<\/b>/, "割接已选 <b style='color:#0f766e'>" + cutSel.size + "</b>");
+    }
+  }
+});
+$("selAllInv").addEventListener("change", (e) => {
+  const inv = lastState && lastState.inventory;
+  const all = inv ? inv.rows || [] : [];
+  if (e.target.checked) all.forEach(r => cutSel.add(r.ifIndex));
+  else all.forEach(r => cutSel.delete(r.ifIndex));
+  if (lastState) renderInventory(lastState);
+});
+
 $("simRestart").addEventListener("change", e => $("restartCheckWrap").classList.toggle("armed", e.target.checked));
 $("simTimeout").addEventListener("change", e => $("timeoutCheckWrap").classList.toggle("armed", e.target.checked));
+$("refapChk").addEventListener("change", e => {
+  $("refapCheckWrap").classList.toggle("armed-teal", e.target.checked);
+  if (e.target.checked && (parseInt($("cutDelayInput").value, 10) || 0) < 800) {
+    $("cutDelayInput").value = 1200;
+  }
+});
 $("capInput").addEventListener("keydown", e => { if (e.key === "Enter") applyCap(); });
 
+$("cutTimeInput").value = defaultCutTime();
 refreshState();
 setInterval(refreshState, 5000);
 </script>
